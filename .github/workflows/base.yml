@@ -64,3 +64,22 @@ jobs:
       - name: Retirer les données fictives
         if: inputs.demo == 'retirer'
         run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 -f db/retirer_demo.sql
+      - name: Vérifier l'accès de QField
+        run: |
+          # Même adresse, mais avec le compte limité de QField
+          hote=$(printf %s "$SUPABASE_DB_URL" | sed -E 's|.*@([^:/]+).*|\1|')
+          ref=$(printf %s "$SUPABASE_DB_URL" | sed -nE 's|.*//postgres\.([^:]+):.*|\1|p')
+          export PGHOST="$hote" PGPORT=5432 PGDATABASE=postgres PGUSER="qfield_cadastre${ref:+.$ref}" PGPASSWORD="$QFIELD_DB_PASSWORD" PGSSLMODE=require
+          psql -qAt -v ON_ERROR_STOP=1 -c "select 'QField lit le foncier : ok, ' || count(*) || ' parcelle(s)' from foncier.parcelles"
+          psql -qAt -v ON_ERROR_STOP=1 -c "select 'Tables hors foncier lisibles par QField : ' || coalesce(string_agg(relname, ', '), 'aucune') from pg_class c join pg_namespace n on n.oid = relnamespace where nspname = 'public' and relkind in ('r', 'v') and has_table_privilege(c.oid, 'select')"
+      - name: Vérifier l'accès de l'appli
+        run: |
+          url=$(sed -nE 's/^ *SUPABASE_URL: (http.*)$/\1/p' .github/workflows/appli.yml)
+          cle=$(sed -nE 's/^ *SUPABASE_ANON_KEY: (.*)$/\1/p' .github/workflows/appli.yml)
+          rep=$(curl -sS "$url/rest/v1/parcelles?select=uid&limit=1" -H "apikey: $cle" -H "Accept-Profile: foncier")
+          echo "$rep"
+          # Sans connexion, la bonne réponse est un refus (42501). PGRST106 : schéma pas encore exposé.
+          case "$rep" in
+            *42501*) echo "Appli : schéma foncier exposé, visiteur refusé, ok" ;;
+            *) echo "::error::L'API ne donne pas la réponse attendue : $rep"; exit 1 ;;
+          esac
