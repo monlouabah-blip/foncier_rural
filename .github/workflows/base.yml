@@ -54,6 +54,11 @@ jobs:
       - name: Mot de passe du compte QField
         run: |
           test ${#QFIELD_DB_PASSWORD} -ge 16 || { echo "::error::Secret QFIELD_DB_PASSWORD manquant ou trop court (16 caractères au moins)"; exit 1; }
+          hote=$(printf %s "$SUPABASE_DB_URL" | sed -E 's|.*@([^:/]+).*|\1|')
+          ref=$(printf %s "$SUPABASE_DB_URL" | sed -nE 's|.*//postgres\.([^:]+):.*|\1|p')
+          { echo "QF_HOTE=$hote"; echo "QF_COMPTE=qfield_cadastre${ref:+.$ref}"; } >> "$GITHUB_ENV"
+          # Déjà bon : on n'y touche pas (le pooler de Supabase met un moment à voir un changement)
+          if PGPASSWORD="$QFIELD_DB_PASSWORD" PGSSLMODE=require psql -h "$hote" -p 5432 -U "qfield_cadastre${ref:+.$ref}" -d postgres -qAtc "select 1" >/dev/null 2>&1; then echo "Mot de passe déjà en place"; exit 0; fi
           psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 <<'SQL'
           \getenv mdp QFIELD_DB_PASSWORD
           alter role qfield_cadastre login password :'mdp';
@@ -66,10 +71,8 @@ jobs:
         run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 -f db/retirer_demo.sql
       - name: Vérifier l'accès de QField
         run: |
-          # Même adresse, mais avec le compte limité de QField
-          hote=$(printf %s "$SUPABASE_DB_URL" | sed -E 's|.*@([^:/]+).*|\1|')
-          ref=$(printf %s "$SUPABASE_DB_URL" | sed -nE 's|.*//postgres\.([^:]+):.*|\1|p')
-          export PGHOST="$hote" PGPORT=5432 PGDATABASE=postgres PGUSER="qfield_cadastre${ref:+.$ref}" PGPASSWORD="$QFIELD_DB_PASSWORD" PGSSLMODE=require
+          export PGHOST="$QF_HOTE" PGPORT=5432 PGDATABASE=postgres PGUSER="$QF_COMPTE" PGPASSWORD="$QFIELD_DB_PASSWORD" PGSSLMODE=require
+          for i in 1 2 3 4 5 6 7 8; do psql -qAtc "select 1" >/dev/null 2>&1 && break; echo "Le pooler n'a pas encore vu le mot de passe, nouvel essai"; sleep 15; done
           psql -qAt -v ON_ERROR_STOP=1 -c "select 'QField lit le foncier : ok, ' || count(*) || ' parcelle(s)' from foncier.parcelles"
           psql -qAt -v ON_ERROR_STOP=1 -c "select 'Tables hors foncier lisibles par QField : ' || coalesce(string_agg(relname, ', '), 'aucune') from pg_class c join pg_namespace n on n.oid = relnamespace where nspname = 'public' and relkind in ('r', 'v') and has_table_privilege(c.oid, 'select')"
       - name: Vérifier l'accès de l'appli
