@@ -1,6 +1,6 @@
 // Garde l'interface en cache pour qu'elle s'ouvre vite, même avec un réseau faible.
 // Les données viennent toujours du réseau (jamais de vieux chiffres en cache).
-const CACHE = 'foncier-v1';
+const CACHE = 'foncier-v2';
 const FICHIERS = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/donnees.js', 'js/config.js', 'data/demo.js',
                   'manifest.webmanifest', 'icons/icon-192.png',
                   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/supabase/supabase.js'];

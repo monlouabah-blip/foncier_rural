@@ -37,7 +37,11 @@ Ouvre `app/index.html` : tant que `config.js` contient `DEMO: true`, l'appli mon
 3. **Actions > Installer la base > Run workflow**, puis dans Supabase ajoute `foncier` aux *Exposed schemas* de la *Data API*, sans enlever ceux qui y sont.
 4. **Actions > Mise en ligne de l'appli > Run workflow** (après avoir activé *Pages* avec la source *GitHub Actions*).
 5. Dans Supabase, crée ton compte en premier : le premier compte devient chef. Crée ensuite ceux des agents.
-6. Dans l'appli, onglet **Réglages** : le nom d'agent de chacun et les villages.
+6. Dans l'appli : le nom d'agent de chacun dans **Réglages**, et les noms des villages dans **Villages**.
+
+## Ordre du travail
+1. **Le village** : les agents lèvent les bornes et notent les voisins. Le chef valide la limite.
+2. **Les parcelles** : les agents lèvent les champs dans les villages validés. Le chef valide chaque parcelle.
 
 ## QField
 1. Envoie `qfield/foncier_rural.qgz` sur QFieldCloud. Chaque agent a son propre compte.

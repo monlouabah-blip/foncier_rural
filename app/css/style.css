@@ -28,8 +28,8 @@ dd { font-size: 30px; font-weight: 700; line-height: 1; font-variant-numeric: ta
 dt { font-size: 14px; line-height: 1.25; margin-top: 4px; }
 
 nav { background: var(--fond); position: sticky; top: 0; z-index: 900; box-shadow: 0 3px 6px rgba(0,0,0,.1); }
-nav .cadre { display: flex; gap: 4px; padding-block: 6px; }
-nav button { flex: 1 1 auto; min-height: 44px; padding: 0 6px; background: none; border: 0; border-radius: 10px; color: var(--vert-fonce); font-size: 15px; }
+nav .cadre { display: flex; gap: 2px; padding-block: 6px; }
+nav button { flex: 1 1 auto; min-height: 44px; padding: 0 5px; background: none; border: 0; border-radius: 10px; color: var(--vert-fonce); font-size: 15px; }
 nav button[aria-selected=true] { background: var(--orange); color: #1f1f1f; font-weight: 700; }
 main { padding-block: 14px 24px; }
 .message { background: var(--surface); padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; }
@@ -44,7 +44,7 @@ input, select, textarea { width: 100%; min-height: 44px; padding: 8px 10px; bord
 .erreur { color: var(--corr); min-height: 1.5em; }
 
 /* Liste : le croquis de chaque parcelle sert de repère */
-#liste button { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 14px; width: 100%; text-align: start; background: none; border: 0; border-bottom: 1px solid var(--trait); padding: 14px 0; }
+.liste button { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 14px; width: 100%; text-align: start; background: none; border: 0; border-bottom: 1px solid var(--trait); padding: 14px 0; }
 .croquis { width: 84px; height: 84px; }
 .croquis polygon { fill: var(--plan); stroke: var(--plan-trait); stroke-width: 1.6; stroke-linejoin: round; }
 .croquis circle { fill: var(--fond); stroke: var(--plan-trait); stroke-width: 1.4; }
@@ -99,10 +99,14 @@ th { font-size: 14px; color: var(--doux); }
 #connexion { min-height: 100dvh; display: grid; place-items: center; padding: 16px; background: var(--vert-fonce); }
 #connexion form { background: var(--fond); padding: 24px; border-radius: 10px; border-top: 6px solid var(--orange); width: min(380px, 100%); display: grid; gap: 8px; }
 #connexion .btn { margin-top: 10px; }
-@media (max-width: 420px) { h1 { font-size: 23px; } #liste button { grid-template-columns: 68px minmax(0, 1fr); } .croquis { width: 68px; height: 68px; } }
+@media (max-width: 420px) { nav button { font-size: 14px; } nav .cadre { padding-inline: 8px; } h1 { font-size: 23px; } .liste button { grid-template-columns: 68px minmax(0, 1fr); } .croquis { width: 68px; height: 68px; } }
 
 /* Réglages */
 .carte-reglage { border-bottom: 1px solid var(--trait); padding: 14px 0; display: grid; gap: 8px; }
 .carte-reglage label, .grille label { font-size: 14px; color: var(--doux); display: block; }
 .grille { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .case { display: flex !important; align-items: center; gap: 10px; min-height: 44px; } .case input { width: 22px; min-height: 22px; margin: 0; accent-color: var(--vert-fonce); }
+
+.legende .provisoire { border-top-color: var(--orange); }
+.etat.A_LEVER { background: var(--surface); color: var(--encre); border: 1px solid var(--trait); }
+#v-villages #form-village { margin-top: 20px; }

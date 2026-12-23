@@ -31,6 +31,7 @@
     <div id="bandeau"><dl id="chiffres" class="cadre"></dl></div>
   </header>
   <nav aria-label="Vues"><div class="cadre" role="tablist">
+    <button role="tab" id="t-villages" data-vue="villages" aria-controls="v-villages" aria-selected="false">Villages</button>
     <button role="tab" id="t-liste" data-vue="liste" aria-controls="v-liste" aria-selected="true">Parcelles</button>
     <button role="tab" id="t-carte" data-vue="carte" aria-controls="v-carte" aria-selected="false">Carte</button>
     <button role="tab" id="t-agents" data-vue="agents" aria-controls="v-agents" aria-selected="false">Agents</button>
@@ -38,6 +39,22 @@
   </div></nav>
   <main class="cadre">
     <p id="message" class="message" role="status" hidden></p>
+    <div id="v-villages" role="tabpanel" aria-labelledby="t-villages" hidden>
+      <ul id="villages" class="liste"></ul>
+      <form id="form-village" class="bloc">
+        <h3>Ajouter un village</h3>
+        <div class="grille">
+          <div><label for="v-region">Région</label><input id="v-region" required></div>
+          <div><label for="v-dep">Département</label><input id="v-dep" required></div>
+          <div><label for="v-sp">Sous-préfecture</label><input id="v-sp" required></div>
+          <div><label for="v-nom">Village</label><input id="v-nom" required></div>
+        </div>
+        <label for="v-fichier">Limite déjà officielle, en GeoJSON WGS 84. Laisse vide si vos agents vont la lever.</label>
+        <input id="v-fichier" type="file" accept=".geojson,.json,application/geo+json,application/json">
+        <button class="btn plein">Enregistrer</button>
+        <p id="erreur-village" class="erreur" role="alert"></p>
+      </form>
+    </div>
     <div id="v-liste" role="tabpanel" aria-labelledby="t-liste">
       <div class="outils">
         <input id="recherche" type="search" placeholder="Numéro, nom ou agent" aria-label="Chercher une parcelle">
@@ -51,13 +68,13 @@
         </select>
         <button id="export" class="btn" hidden>Excel</button>
       </div>
-      <ul id="liste"></ul>
+      <ul id="liste" class="liste"></ul>
     </div>
     <div id="v-carte" role="tabpanel" aria-labelledby="t-carte" hidden>
       <div id="carte"></div>
       <ul class="legende">
         <li><i class="OK"></i>Sans erreur</li><li><i class="A_VERIFIER"></i>À vérifier</li>
-        <li><i class="A_CORRIGER"></i>À corriger</li><li><i class="limite"></i>Limite du village</li>
+        <li><i class="A_CORRIGER"></i>À corriger</li><li><i class="limite"></i>Village validé</li><li><i class="limite provisoire"></i>Village à valider</li>
       </ul>
     </div>
     <div id="v-agents" role="tabpanel" aria-labelledby="t-agents" hidden><ul id="agents"></ul></div>
@@ -65,21 +82,6 @@
       <h3>Équipe</h3>
       <p class="doux">Le nom d'agent doit être exactement le nom de son compte QFieldCloud.</p>
       <div id="equipe"></div>
-      <h3>Villages</h3>
-      <ul id="villages"></ul>
-      <form id="form-village" class="bloc">
-        <h3>Ajouter ou compléter un village</h3>
-        <div class="grille">
-          <div><label for="v-region">Région</label><input id="v-region" required></div>
-          <div><label for="v-dep">Département</label><input id="v-dep" required></div>
-          <div><label for="v-sp">Sous-préfecture</label><input id="v-sp" required></div>
-          <div><label for="v-nom">Village</label><input id="v-nom" required></div>
-        </div>
-        <label for="v-fichier">Limite du village, en GeoJSON WGS 84 (tu peux l'ajouter plus tard)</label>
-        <input id="v-fichier" type="file" accept=".geojson,.json,application/geo+json,application/json">
-        <button class="btn plein">Enregistrer</button>
-        <p id="erreur-village" class="erreur" role="alert"></p>
-      </form>
     </div>
   </main>
   <footer class="cadre"><p id="pied"></p></footer>

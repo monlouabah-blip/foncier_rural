@@ -45,7 +45,7 @@ do $$ declare u uuid := pg_temp.u('DEMO-0002'); w voisins; begin
 end $$;
 -- Une parcelle à 60 sommets doit avoir 6 bornes, pas 4
 insert into parcelles (num_demande, village_uid, demandeur, type_cf, mode_acces, agent)
-  select 'T-60', uid, 'x', 'INDIVIDUEL', 'HERITAGE', 'Agent 1' from villages limit 1;
+  select 'T-60', uid, 'x', 'INDIVIDUEL', 'HERITAGE', 'Agent 1' from villages where nom = 'Village DEMO';
 insert into sommets (parcelle_uid, num, type_sommet, geom)
   select pg_temp.u('T-60'), i, case when i <= 5 then 'BL' else 'NB' end,
          st_setsrid(st_makepoint(-5.35 + 0.001 * sin(i * pi() / 30), 6.80 + 0.001 * cos(i * pi() / 30)), 4326) from generate_series(1, 60) i;
@@ -103,14 +103,14 @@ end $$;
 set local role qfield_cadastre;
 do $$ declare u uuid := gen_random_uuid(); begin
   insert into parcelles (uid, num_demande, village_uid, demandeur, type_cf, mode_acces, agent, validation, valide_par)
-    select u, 'T-QF', uid, 'x', 'INDIVIDUEL', 'HERITAGE', 'Agent 1', 'VALIDEE', 'faux chef' from villages limit 1;
+    select u, 'T-QF', uid, 'x', 'INDIVIDUEL', 'HERITAGE', 'Agent 1', 'VALIDEE', 'faux chef' from villages where nom = 'Village DEMO';
   assert (select validation = 'A_CONTROLER' and valide_par is null from parcelles where uid = u), 'QField a validé';
   insert into sommets (parcelle_uid, num, type_sommet, geom) select u, i, 'BL', st_setsrid(st_makepoint(-5.36 + (i % 2) * 0.001, 6.80 + (i / 2) * 0.001), 4326) from generate_series(1,3) i;
   assert (select geom is not null from parcelles where uid = u), 'limite non calculée';
   begin update parcelles set validation = 'VALIDEE' where uid = u; raise exception 'KO décision'; exception when insufficient_privilege then null; end;
   begin delete from parcelles; raise exception 'KO suppression'; exception when insufficient_privilege then null; end;
   -- Deux agents hors ligne, même numéro : rien n'est perdu, c'est signalé (vérifié plus bas)
-  insert into parcelles (num_demande, village_uid, demandeur, type_cf, mode_acces, agent, litige, cession_avec_cf, validation, recu_le) select 't-qf ', uid, 'y','INDIVIDUEL','HERITAGE','Agent 2', null, null, null, null from villages limit 1;
+  insert into parcelles (num_demande, village_uid, demandeur, type_cf, mode_acces, agent, litige, cession_avec_cf, validation, recu_le) select 't-qf ', uid, 'y','INDIVIDUEL','HERITAGE','Agent 2', null, null, null, null from villages where nom = 'Village DEMO';
   insert into sommets (uid, parcelle_uid, num, type_sommet, type_leve, geom) select null, u, 3, 'BL', null, st_setsrid(st_makepoint(-5.3595, 6.8015), 4326);
   update sommets set precision_cm = 12 where parcelle_uid = (select uid from parcelles where num_demande = 'DEMO-0004') and num = 1;
   assert (select validation = 'A_CONTROLER' from parcelles where num_demande = 'DEMO-0004'), 'décision gardée malgré un changement';
@@ -121,6 +121,57 @@ do $$ begin
   assert pg_temp.a('T-QF', 'utilisé deux fois : S3'), 'sommet en double non signalé';
 end $$;
 
+-- 5 bis. La limite du village, levée sur le terrain
+create function pg_temp.v(village text, morceau text) returns boolean language sql as
+$$ select exists (select 1 from motifs_village((select uid from villages where nom = village)) f where f.texte like '%' || morceau || '%') $$;
+do $$ declare u uuid := (select uid from villages where nom = 'Village DEMO'); w uuid := (select uid from villages where nom = 'Village DEMO 2'); begin
+  assert (select count(*) from motifs_village(u)) = 0, 'Village DEMO devrait être bon';
+  assert (select count(*) from motifs_village(w)) = 4 and pg_temp.v('Village DEMO 2', 'B7 à B8 (711 m)') and pg_temp.v('Village DEMO 2', 'Désaccord avec Village Nord DEMO (B5 à B7)')
+     and pg_temp.v('Village DEMO 2', 'PV de constat non signé (B5 à B7)') and pg_temp.v('Village DEMO 2', 'Borne sans photo : B6'),
+     (select string_agg(texte, ' / ') from motifs_village(w));
+  assert (select controle from controle_villages where uid = u) = 'OK' and (select controle from controle_villages where uid = w) = 'A_CORRIGER', 'état des villages';
+  -- Une borne change : la validation tombe, et les parcelles du village le signalent
+  update sommets_village set precision_cm = 150 where village_uid = u and num = 3;
+  assert (select validation = 'A_CONTROLER' and valide_par is null from villages where uid = u), 'validation gardée';
+  assert pg_temp.v('Village DEMO', 'Précision insuffisante : B3 (150 cm)') and pg_temp.a('DEMO-0001', 'pas encore validée'), 'suite';
+  update sommets_village set type_sommet = 'BT2', precision_cm = null, point_rattachement = ' ' where village_uid = u and num = 3;
+  assert pg_temp.v('Village DEMO', 'témoin') and pg_temp.v('Village DEMO', 'non renseignée : B3') and pg_temp.v('Village DEMO', 'rattachement géodésique manquant : B3'), 'borne témoin';
+  update sommets_village set geom = st_translate(geom, 0.002, 0) where village_uid = u and num = 11;
+  assert pg_temp.v('Village DEMO', 'Empiète sur le village Village DEMO 2') and pg_temp.v('Village DEMO', 'Agent loin de 1 borne'), 'empiètement';
+  update troncons_village set accord = 'ABSENT', nom = null where village_uid = u and sommet_debut = 1;
+  assert pg_temp.v('Village DEMO', 'n''était pas là') and pg_temp.v('Village DEMO', 'Nom du voisin manquant'), 'absent';
+  delete from troncons_village where village_uid = u and sommet_debut = 5; assert pg_temp.v('Village DEMO', 'pas complet'), 'tour';
+  update sommets_village set num = 4 where village_uid = u and num = 3; assert pg_temp.v('Village DEMO', 'deux fois : B4') and pg_temp.v('Village DEMO', 'manquant : 3'), 'numéros';
+  update sommets_village set num = 17 - num where village_uid = w; assert pg_temp.v('Village DEMO 2', 'mauvais sens'), 'sens';
+  delete from sommets_village where village_uid = u and num > 2; assert pg_temp.v('Village DEMO', 'incomplète : 2') and (select geom is null from villages where uid = u), 'incomplète';
+end $$;
+set local role qfield_cadastre;
+do $$ declare u uuid := (select uid from villages where nom = 'Village DEMO'); begin
+  insert into sommets_village (uid, village_uid, num, type_sommet, type_leve, agent, geom) values (null, u, 9, 'BL', null, 'Agent 1', st_setsrid(st_makepoint(-5.31, 6.90), 4326));
+  insert into troncons_village (village_uid, sommet_debut, sommet_fin, nature, nom, accord, pv_signe) values (u, 1, 9, 'VILLAGE', 'x', null, null);
+  assert (select geom is not null and limite_source = 'LEVE' from villages where uid = u), 'limite du village non calculée';
+  begin update villages set validation = 'VALIDEE'; raise exception 'KO décision'; exception when insufficient_privilege then null; end;
+  begin insert into villages (region, departement, sous_prefecture, nom) values ('a','b','c','d'); raise exception 'KO ajout'; exception when insufficient_privilege then null; end;
+end $$;
+set local role authenticated; set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000003';
+do $$ begin assert (select count(*) from sommets_village) + (select count(*) from troncons_village) + (select count(*) from controle_villages) = 0, 'compte non relié : village'; end $$;
+set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000002';
+do $$ begin
+  assert (select count(*) from controle_villages) = 2, 'agent : villages';
+  update villages set validation = 'VALIDEE', commentaire_chef = 'x'; assert not found, 'un agent valide un village';
+  begin update villages set geom = null; raise exception 'KO geom'; exception when insufficient_privilege then null; end;
+  begin insert into sommets_village (village_uid, num, type_sommet, agent, geom) select uid, 99, 'BL', 'x', geom from sommets_village; raise exception 'KO ajout'; exception when insufficient_privilege then null; end;
+end $$;
+set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+do $$ begin
+  begin update villages set validation = 'VALIDEE', commentaire_chef = null where nom = 'Village DEMO 2'; raise exception 'KO sans commentaire'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  update villages set validation = 'VALIDEE', commentaire_chef = 'vu sur place' where nom = 'Village DEMO 2';
+  assert (select validation = 'VALIDEE' and valide_par = 'Chef Test' from villages where nom = 'Village DEMO 2'), 'chef valide un village';
+  assert exists (select 1 from journal_decisions where num_demande = 'Village Village DEMO 2' and apres = 'VALIDEE'), 'journal village';
+  begin perform enregistrer_village('R','D','Sous-préfecture DEMO','Village DEMO 2', '{"type":"Polygon","coordinates":[[[-5.4,6.8],[-5.4,6.9],[-5.3,6.9],[-5.4,6.8]]]}'); raise exception 'KO fichier par-dessus'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+end $$;
+set local role postgres; set local request.jwt.claim.sub = '';
+
 -- 6. Villages et équipe
 set local role authenticated; set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000002';
 do $$ begin
@@ -130,9 +181,11 @@ end $$;
 set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
 do $$ declare carre text := '[[[-5.4,6.8],[-5.4,6.9],[-5.3,6.9],[-5.3,6.8],[-5.4,6.8]]]'; begin
   perform enregistrer_village('R','D','S','V');
-  assert (select geom is null from villages where nom = 'V'), 'village sans limite';
+  assert (select geom is null from villages where nom = 'V') and (select controle from controle_villages where nom = 'V') = 'A_LEVER', 'village sans limite';
+  begin update villages set validation = 'VALIDEE', commentaire_chef = 'x' where nom = 'V'; raise exception 'KO valide sans limite'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
   perform enregistrer_village('R','D','S','V', ('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":' || carre || '}}]}')::json);
   assert (select count(*) = 1 and bool_and(geom is not null) from villages where nom = 'V'), 'limite ajoutée';
+  assert (select limite_source = 'FICHIER' and motifs::text like '%depuis un fichier%' and motifs::text like '%Empiète%' from controle_villages where nom = 'V'), 'limite par fichier';
   perform enregistrer_village('R2','D','S','V');
   assert (select geom is not null and region = 'R2' from villages where nom = 'V'), 'limite perdue';
   begin perform enregistrer_village('R','D','S','X', '{"type":"Polygon","coordinates":[[[246000,763000],[246000,764000],[247000,764000],[246000,763000]]]}'); raise exception 'KO mètres'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;

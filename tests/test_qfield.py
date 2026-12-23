@@ -3,6 +3,7 @@ Base de TEST seulement.   PGSERVICEFILE=... python3 tests/test_qfield.py"""
 import os, sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qgis.core import *
+from qgis.PyQt.QtCore import QDate
 app = QgsApplication([], False); app.initQgis()
 p = QgsProject.instance()
 assert p.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "qfield", "foncier_rural.qgz"))
@@ -35,6 +36,15 @@ for x, y in ((-5.2978, 6.9130), (-5.2972, 6.9130), (-5.2972, 6.9124), (-5.2978, 
     print("sommet", s["num"], s["leve_le"].toString() if s["leve_le"] else None)
 ajouter(voi, {"parcelle_uid": uid, "sommet_debut": 1, "sommet_fin": 3, "nom": "Voisin", "signature": "SIGNEE"})
 ajouter(voi, {"parcelle_uid": uid, "sommet_debut": 3, "sommet_fin": 1, "nature": "ROUTE", "nom": "Route"})
+# étape 1 : les bornes et un voisin du village
+bor, voiv = C["A. Bornes du village"], C["B. Voisins du village"]
+autre = next(f for f in vil.getFeatures() if f["nom"] == "Village DEMO 2")
+b = ajouter(bor, {"village_uid": autre["uid"], "photo": "DCIM/b.jpg", "precision_cm": 30, "point_rattachement": "CORS"},
+            QgsGeometry.fromPointXY(QgsPointXY(-5.2930, 6.8975)))
+assert b["num"] == 12 and b["type_sommet"] == "BL", ("numéro de borne", b["num"])
+ajouter(voiv, {"village_uid": autre["uid"], "sommet_debut": 10, "sommet_fin": 12, "nom": "Village X", "accord": "ACCORD", "pv_signe": True, "date_pv": QDate(2026, 12, 20)})
+bor.startEditing(); assert bor.deleteFeatures([x.id() for x in bor.getFeatures(f"uid = '{b['uid']}'")]); assert bor.commitChanges(), bor.commitErrors()
+voiv.startEditing(); assert voiv.deleteFeatures([x.id() for x in voiv.getFeatures("nom = 'Village X'")]); assert voiv.commitChanges(), voiv.commitErrors()
 # correction d'une saisie
 s = next(som.getFeatures(f"parcelle_uid = '{uid}' and num = 2"))
 som.startEditing(); som.changeAttributeValue(s.id(), som.fields().indexOf("precision_cm"), 25); assert som.commitChanges(), som.commitErrors()

@@ -8,6 +8,7 @@
 --  [CAT]  AFOR, MOI 3.1, annexe 4 : catalogue des motifs de rejet (mars 2025)
 --  [SCC]  AFOR, MOI 3.1 : contrôles C01 à C51 de SCCARTO
 --  [NOR]  AFOR, MOI 3.1, annexe 3 : normes techniques de délimitation (mars 2025)
+--  [DTV]  Décret n°2019-263 du 27 mars 2019 (délimitation des territoires des villages)
 --  [CHEF] Règle ajoutée pour contrôler les agents. Ce n'est PAS une règle AFOR.
 -- =====================================================================
 create schema if not exists extensions;
@@ -54,6 +55,8 @@ create table if not exists foncier.regles_controle (
   ecart_superficie_pct double precision not null default 5,  -- [CHEF]
   distance_mitoyen_m double precision not null default 10    -- [CHEF] en dessous, deux parcelles sont dites mitoyennes
 );
+alter table foncier.regles_controle add column if not exists distance_bornes_village_m double precision not null default 500; -- [NOR] B.1
+alter table foncier.regles_controle add column if not exists precision_village_cm double precision not null default 100;     -- [DTV] art. 16 : précision métrique
 insert into foncier.regles_controle (id) values (1) on conflict do nothing;
 
 -- ---------- Données de terrain ----------
@@ -115,6 +118,38 @@ create table if not exists foncier.voisins (           -- un tronçon de limite 
 );
 create index if not exists voisins_parcelle_idx on foncier.voisins (parcelle_uid);
 
+-- ---------- Étape 1 : la limite du village, levée sur le terrain ----------
+alter table foncier.villages add column if not exists limite_source text check (limite_source in ('LEVE','FICHIER'));  -- levée par les agents, ou chargée par le chef
+alter table foncier.villages add column if not exists validation text not null default 'A_CONTROLER' check (validation in ('A_CONTROLER','VALIDEE','REJETEE'));
+alter table foncier.villages add column if not exists commentaire_chef text;
+alter table foncier.villages add column if not exists valide_par text;
+alter table foncier.villages add column if not exists valide_le timestamptz;
+update foncier.villages set limite_source = 'FICHIER' where geom is not null and limite_source is null;
+
+create table if not exists foncier.sommets_village (   -- une borne à chaque changement de direction et à chaque intersection
+  uid uuid primary key default gen_random_uuid(),
+  village_uid uuid not null references foncier.villages(uid) on delete cascade,
+  num int not null check (num > 0),                    -- dans le sens des aiguilles d'une montre
+  type_sommet text not null check (type_sommet in ('BL','BT1','BT2')),  -- borne limite, une borne témoin, deux bornes témoins
+  type_leve text not null default 'GNSS' check (type_leve in ('GNSS','TERRESTRE','IMAGERIE')),
+  precision_cm double precision, photo text, point_rattachement text,
+  agent text not null, leve_le timestamptz,
+  gps_lon double precision, gps_lat double precision,
+  geom geometry(Point, 4326) not null
+);
+create index if not exists sommets_village_idx on foncier.sommets_village (village_uid, num);
+
+create table if not exists foncier.troncons_village (  -- un tronçon = la limite avec un seul voisin, et son PV de constat
+  uid uuid primary key default gen_random_uuid(),
+  village_uid uuid not null references foncier.villages(uid) on delete cascade,
+  sommet_debut int not null, sommet_fin int not null,
+  nature text not null check (nature in ('VILLAGE','DOMAINE_PUBLIC','COURSDEAU','FORET')),
+  nom text,                                            -- nom du village voisin, du domaine ou du cours d'eau
+  accord text not null default 'ABSENT' check (accord in ('ACCORD','DESACCORD','ABSENT')),
+  pv_signe boolean not null default false, date_pv date, photo_pv text, remarques text
+);
+create index if not exists troncons_village_idx on foncier.troncons_village (village_uid);
+
 -- ---------- La limite de la parcelle suit toujours les sommets ----------
 -- Les contrôles SCCARTO C12, C13, C23 et C24 (points = sommets) sont donc respectés d'office.
 create or replace function foncier.recalculer_parcelle(p uuid)
@@ -148,6 +183,34 @@ create trigger trg_sommets after insert or update or delete on foncier.sommets
 drop trigger if exists trg_voisins on foncier.voisins;
 create trigger trg_voisins after insert or update or delete on foncier.voisins
   for each row execute function foncier.detail_modifie();
+
+-- Même principe pour le village
+create or replace function foncier.village_modifie()
+returns trigger language plpgsql security definer set search_path = foncier, extensions as $$
+declare v uuid; n int; g geometry;
+begin
+  if tg_op = 'UPDATE' and new is not distinct from old then return null; end if;
+  for v in select distinct x from unnest(array[
+      case when tg_op <> 'DELETE' then new.village_uid end,
+      case when tg_op <> 'INSERT' then old.village_uid end]) x where x is not null loop
+    if tg_table_name = 'sommets_village' then
+      select count(*), st_makeline(geom order by num, leve_le, uid) into n, g from sommets_village where village_uid = v;
+      if n >= 3 then
+        update villages set geom = st_multi(st_makepolygon(st_addpoint(g, st_startpoint(g)))), limite_source = 'LEVE' where uid = v;
+      else   -- une limite chargée depuis un fichier reste en place tant que le levé n'a pas 3 bornes
+        update villages set geom = null, limite_source = null where uid = v and limite_source = 'LEVE';
+      end if;
+    end if;
+    update villages set validation = 'A_CONTROLER', valide_par = null, valide_le = null where uid = v and validation <> 'A_CONTROLER';
+  end loop;
+  return null;
+end $$;
+drop trigger if exists trg_village on foncier.sommets_village;
+create trigger trg_village after insert or update or delete on foncier.sommets_village
+  for each row execute function foncier.village_modifie();
+drop trigger if exists trg_village on foncier.troncons_village;
+create trigger trg_village after insert or update or delete on foncier.troncons_village
+  for each row execute function foncier.village_modifie();
 
 -- ---------- Comptes ----------
 create table if not exists foncier.profils (
@@ -226,6 +289,10 @@ begin
         then replace(round((st_area(st_difference(p.geom, v.geom)::geography) / 10000)::numeric, 2)::text, '.', ',') || ' ha hors du territoire de ' || v.nom
         else 'Parcelle entièrement hors du territoire de ' || v.nom end;
       source := 'SCCARTO C26'; return next;
+    end if;
+    if v.geom is not null and v.validation <> 'VALIDEE' then
+      texte := 'La limite du village ' || v.nom || ' n''est pas encore validée'; source := 'Contrôle interne';
+      bloquant := false; return next; bloquant := true;
     end if;
     for x in
       select a.num_demande, st_area(st_intersection(p.geom, a.geom)::geography) as m2,
@@ -344,6 +411,108 @@ end $$;
 revoke execute on function foncier.motifs_parcelle(uuid) from public, anon;
 grant execute on function foncier.motifs_parcelle(uuid) to authenticated;
 
+-- Les contrôles de la limite d'un village
+create or replace function foncier.motifs_village(p_uid uuid)
+returns table (famille text, bloquant boolean, texte text, source text)
+language plpgsql stable security definer set search_path = foncier, extensions as $$
+declare v villages; r regles_controle; n int; k int; d double precision; duree double precision; t text; x record;
+begin
+  select * into v from villages where uid = p_uid;
+  if v.uid is null or not (est_chef() or mon_agent() is not null
+     or session_user in ('postgres','supabase_admin') and auth.uid() is null) then return; end if;
+  select * into r from regles_controle where id = 1;
+  select count(*) into n from sommets_village where village_uid = v.uid;
+  if v.geom is null and n = 0 then return; end if;     -- rien n'a encore été levé
+
+  -- === Limites ===
+  famille := 'Limites'; bloquant := true;
+  if v.geom is null then
+    texte := 'Limite incomplète : ' || n || ' borne(s), il en faut au moins 3'; source := 'SCCARTO C22'; return next;
+  elsif not st_isvalid(v.geom) then
+    texte := 'La limite se croise elle-même'; source := 'SCCARTO C22'; return next;
+  else
+    if v.limite_source = 'LEVE' and st_ispolygonccw(v.geom) then
+      texte := 'Bornes numérotées dans le mauvais sens (il faut le sens des aiguilles d''une montre)'; source := 'MOI 3.1, table DTV_Lignes'; return next;
+    end if;
+    -- Deux villages levés à 1 m près peuvent se recouvrir d'une bande très fine : on signale au-delà de cette largeur
+    for x in select o.nom, st_area(i.g::geography) as m2, st_perimeter(i.g::geography) / 2 as longueur
+               from villages o cross join lateral (select st_collectionextract(st_intersection(v.geom, o.geom), 3) as g) i
+              where o.uid <> v.uid and o.geom is not null and st_isvalid(o.geom) and o.geom && v.geom and not st_isempty(i.g) order by o.nom loop
+      if x.m2 / greatest(x.longueur, 1) > r.precision_village_cm / 100 then
+        texte := 'Empiète sur le village ' || x.nom || ' : ' || replace(round((x.m2 / 10000)::numeric, 2)::text, '.', ',') || ' ha'; source := 'Contrôle interne'; return next;
+      end if;
+    end loop;
+  end if;
+  if v.limite_source = 'FICHIER' and n = 0 then
+    bloquant := false; texte := 'Limite chargée depuis un fichier : bornes et voisins non contrôlés'; source := 'Contrôle interne'; return next;
+    return;
+  end if;
+  select string_agg('B' || num, ', ' order by num) into t from (select num from sommets_village where village_uid = v.uid group by num having count(*) > 1) q;
+  if t is not null then texte := 'Numéro de borne utilisé deux fois : ' || t; source := 'SCCARTO C19'; return next; end if;
+  select string_agg(manque::text, ', ' order by manque) into t from (
+    select manque from generate_series(1, (select max(num) from sommets_village where village_uid = v.uid)) manque
+     where not exists (select 1 from sommets_village where village_uid = v.uid and num = manque) limit 10) q;
+  if t is not null then bloquant := false; texte := 'Numéro de borne manquant : ' || t; source := 'Contrôle interne'; return next; bloquant := true; end if;
+
+  -- === Bornes ===
+  famille := 'Bornes';
+  if n >= 3 then
+    select string_agg('B' || num || ' à B' || suivant || ' (' || round(m::numeric) || ' m)', ', ' order by num) into t from (
+      select a.num, coalesce(lead(a.num) over w, first_value(a.num) over w) as suivant,
+             st_distance(a.geom::geography, coalesce(lead(a.geom) over w, first_value(a.geom) over w)::geography) as m
+        from sommets_village a where a.village_uid = v.uid window w as (order by a.num, a.leve_le, a.uid rows between unbounded preceding and unbounded following)) q
+     where m > r.distance_bornes_village_m;
+    if t is not null then texte := 'Plus de ' || r.distance_bornes_village_m || ' m entre deux bornes : ' || t; source := 'MOI 3.1, annexe 3, B.1'; return next; end if;
+  end if;
+  select string_agg('B' || num || ' (' || round(precision_cm::numeric) || ' cm)', ', ' order by num) into t from sommets_village
+   where village_uid = v.uid and precision_cm > r.precision_village_cm;
+  if t is not null then texte := 'Précision insuffisante : ' || t; source := 'Décret 2019-263, art. 16'; return next; end if;
+  select string_agg('B' || num, ', ' order by num) into t from sommets_village where village_uid = v.uid and precision_cm is null;
+  if t is not null then texte := 'Précision non renseignée : ' || t; source := 'Décret 2019-263, art. 16'; return next; end if;
+  select string_agg('B' || num, ', ' order by num) into t from sommets_village where village_uid = v.uid and nullif(trim(point_rattachement), '') is null;
+  if t is not null then texte := 'Point de rattachement géodésique manquant : ' || t; source := 'Décret 2019-263, art. 16'; return next; end if;
+  select string_agg('B' || num, ', ' order by num) into t from sommets_village where village_uid = v.uid and type_sommet <> 'BL';
+  if t is not null then
+    bloquant := false; texte := 'Borne témoin, la vraie limite passe à côté : ' || t; source := 'MOI 3.1, annexe 3, C.2'; return next; bloquant := true;
+  end if;
+
+  -- === Voisins ===
+  famille := 'Voisins';
+  if n >= 3 and exists (
+       select 1 from sommets_village s where s.village_uid = v.uid and 1 <> (
+         select count(*) from troncons_village w where w.village_uid = v.uid
+            and case when w.sommet_debut < w.sommet_fin then s.num >= w.sommet_debut and s.num < w.sommet_fin
+                     else s.num >= w.sommet_debut or s.num < w.sommet_fin end)) then
+    texte := 'Le tour du village n''est pas complet : une partie de la limite est sans voisin ou en a deux';
+    source := 'Décret 2019-263, art. 17'; return next;
+  end if;
+  for x in select * from troncons_village where village_uid = v.uid order by sommet_debut loop
+    t := 'B' || x.sommet_debut || ' à B' || x.sommet_fin;
+    if nullif(trim(x.nom), '') is null then texte := 'Nom du voisin manquant (' || t || ')'; source := 'Décret 2019-263, art. 17'; return next; end if;
+    if x.nature in ('VILLAGE','DOMAINE_PUBLIC') then
+      if x.accord = 'DESACCORD' then
+        texte := 'Désaccord avec ' || coalesce(x.nom, 'le voisin') || ' (' || t || ')'; source := 'Décret 2019-263, art. 13'; return next;
+      elsif x.accord = 'ABSENT' then
+        texte := coalesce(x.nom, 'Le voisin') || ' n''était pas là (' || t || ')'; source := 'Décret 2019-263, art. 12'; return next;
+      end if;
+    end if;
+    if not x.pv_signe then texte := 'PV de constat non signé (' || t || ')'; source := 'Décret 2019-263, art. 14'; return next; end if;
+  end loop;
+
+  -- === Agent === (contrôles internes, pas des règles AFOR)
+  famille := 'Agent'; source := 'Contrôle interne'; bloquant := false;
+  select count(*), max(st_distance(geom::geography, st_setsrid(st_makepoint(gps_lon, gps_lat), 4326)::geography)) into k, d
+    from sommets_village where village_uid = v.uid and type_leve <> 'IMAGERIE' and gps_lon is not null
+     and st_distance(geom::geography, st_setsrid(st_makepoint(gps_lon, gps_lat), 4326)::geography) > r.distance_agent_max_m;
+  if k > 0 then texte := 'Agent loin de ' || k || ' borne(s), jusqu''à ' || round(d::numeric) || ' m'; return next; end if;
+  select count(*) into k from sommets_village where village_uid = v.uid and type_leve <> 'IMAGERIE' and (gps_lon is null or gps_lat is null);
+  if k > 0 then texte := 'Position de l''agent absente sur ' || k || ' borne(s)'; return next; end if;
+  select string_agg('B' || num, ', ' order by num) into t from sommets_village where village_uid = v.uid and nullif(photo, '') is null;
+  if t is not null then texte := 'Borne sans photo : ' || t; return next; end if;
+end $$;
+revoke execute on function foncier.motifs_village(uuid) from public, anon;
+grant execute on function foncier.motifs_village(uuid) to authenticated;
+
 drop view if exists foncier.controle_parcelles;
 create view foncier.controle_parcelles with (security_invoker = true) as
 select p.uid, p.num_demande, p.demandeur, p.num_piece, p.type_cf, p.mode_acces, p.date_cession, p.superficie_declaree_ha,
@@ -368,8 +537,27 @@ select s.uid, s.parcelle_uid, s.num, s.type_sommet, s.type_leve, s.precision_cm,
        (nullif(s.photo, '') is not null) as photo_presente, st_x(s.geom) as lon, st_y(s.geom) as lat, s.gps_lon, s.gps_lat
   from foncier.sommets s;
 drop view if exists foncier.villages_carte;
-create view foncier.villages_carte with (security_invoker = true) as
-select uid, nom, sous_prefecture, st_asgeojson(geom, 7)::json as geojson from foncier.villages;
+drop view if exists foncier.controle_villages;
+create view foncier.controle_villages with (security_invoker = true) as
+select v.uid, v.nom, v.sous_prefecture, v.departement, v.region, v.limite_source,
+       v.validation, v.commentaire_chef, v.valide_par, v.valide_le,
+       round((st_area(v.geom::geography) / 10000)::numeric, 1) as superficie_ha,
+       round(st_perimeter(v.geom::geography)::numeric) as perimetre_m,
+       st_asgeojson(v.geom, 8)::json as geojson, b.nb_bornes, b.agents, b.leve_le, m.motifs,
+       case when v.geom is null and b.nb_bornes = 0 then 'A_LEVER'
+            when m.bloquants > 0 then 'A_CORRIGER' when m.total > 0 then 'A_VERIFIER' else 'OK' end as controle
+  from foncier.villages v
+  cross join lateral (select count(*) as nb_bornes, string_agg(distinct s.agent, ', ') as agents, max(s.leve_le) as leve_le
+                        from foncier.sommets_village s where s.village_uid = v.uid) b
+  cross join lateral (
+    select coalesce(json_agg(json_build_object('famille', f.famille, 'bloquant', f.bloquant, 'texte', f.texte, 'source', f.source)), '[]') as motifs,
+           count(*) as total, count(*) filter (where f.bloquant) as bloquants
+      from foncier.motifs_village(v.uid) f) m;
+drop view if exists foncier.bornes_carte;
+create view foncier.bornes_carte with (security_invoker = true) as
+select s.uid, s.village_uid, s.num, s.type_sommet, s.type_leve, s.precision_cm, s.agent, s.leve_le,
+       (nullif(s.photo, '') is not null) as photo_presente, st_x(s.geom) as lon, st_y(s.geom) as lat, s.gps_lon, s.gps_lat
+  from foncier.sommets_village s;
 
 -- ---------- La décision du chef reste fiable ----------
 create or replace function foncier.proteger_decision()
@@ -404,12 +592,30 @@ drop trigger if exists trg_proteger_decision on foncier.parcelles;
 create trigger trg_proteger_decision before insert or update on foncier.parcelles
   for each row execute function foncier.proteger_decision();
 
+create or replace function foncier.proteger_village()
+returns trigger language plpgsql set search_path = foncier, extensions as $$
+begin
+  if current_user = 'authenticated' then
+    if new.validation = 'VALIDEE' and new.geom is null then raise exception 'Ce village n''a pas encore de limite'; end if;
+    if nullif(trim(new.commentaire_chef), '') is null and (new.validation = 'REJETEE'
+       or new.validation = 'VALIDEE' and exists (select 1 from motifs_village(new.uid) f where f.bloquant)) then
+      raise exception 'Commentaire obligatoire pour rejeter, ou pour valider malgré une erreur';
+    end if;
+    select coalesce(nullif(nom, ''), email) into new.valide_par from profils where user_id = auth.uid();
+    new.valide_le := now();
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_proteger_village on foncier.villages;
+create trigger trg_proteger_village before update on foncier.villages for each row execute function foncier.proteger_village();
+
 -- Champs laissés vides par le téléphone hors ligne : la base met la valeur par défaut
 create or replace function foncier.completer_detail()
 returns trigger language plpgsql set search_path = foncier as $$
 begin
   new.uid := coalesce(new.uid, gen_random_uuid());
-  if tg_table_name = 'sommets' then new.type_leve := coalesce(new.type_leve, 'GNSS');
+  if tg_table_name in ('sommets', 'sommets_village') then new.type_leve := coalesce(new.type_leve, 'GNSS');
+  elsif tg_table_name = 'troncons_village' then new.accord := coalesce(new.accord, 'ABSENT'); new.pv_signe := coalesce(new.pv_signe, false);
   else new.signature := coalesce(new.signature, 'ABSENTE'); end if;
   return new;
 end $$;
@@ -417,6 +623,10 @@ drop trigger if exists trg_a_completer on foncier.sommets;
 create trigger trg_a_completer before insert on foncier.sommets for each row execute function foncier.completer_detail();
 drop trigger if exists trg_a_completer on foncier.voisins;
 create trigger trg_a_completer before insert on foncier.voisins for each row execute function foncier.completer_detail();
+drop trigger if exists trg_a_completer on foncier.sommets_village;
+create trigger trg_a_completer before insert on foncier.sommets_village for each row execute function foncier.completer_detail();
+drop trigger if exists trg_a_completer on foncier.troncons_village;
+create trigger trg_a_completer before insert on foncier.troncons_village for each row execute function foncier.completer_detail();
 
 -- Le chef ajoute un village depuis l'appli. La limite est un GeoJSON en longitude / latitude (WGS 84).
 create or replace function foncier.enregistrer_village(p_region text, p_departement text, p_sous_prefecture text, p_nom text, p_geojson json default null)
@@ -436,11 +646,17 @@ begin
     if not st_coveredby(g, st_makeenvelope(-8.7, 4.2, -2.4, 10.8, 4326)) then
       raise exception 'La limite est hors de Côte d''Ivoire : exporte le fichier en WGS 84 (EPSG:4326)';
     end if;
+    if exists (select 1 from villages v join sommets_village s on s.village_uid = v.uid where v.sous_prefecture = trim(p_sous_prefecture) and v.nom = trim(p_nom)) then
+      raise exception 'Les agents ont déjà levé des bornes pour ce village : le fichier effacerait leur travail';
+    end if;
   end if;
-  insert into villages (region, departement, sous_prefecture, nom, geom)
-  values (trim(p_region), trim(p_departement), trim(p_sous_prefecture), trim(p_nom), g)
+  insert into villages (region, departement, sous_prefecture, nom, geom, limite_source)
+  values (trim(p_region), trim(p_departement), trim(p_sous_prefecture), trim(p_nom), g, case when g is not null then 'FICHIER' end)
   on conflict (sous_prefecture, nom) do update set region = excluded.region, departement = excluded.departement,
-    geom = coalesce(excluded.geom, villages.geom)
+    geom = coalesce(excluded.geom, villages.geom), limite_source = coalesce(excluded.limite_source, villages.limite_source),
+    -- une nouvelle limite doit être validée à nouveau
+    validation = case when excluded.geom is null then villages.validation else 'A_CONTROLER' end,
+    valide_par = case when excluded.geom is null then villages.valide_par end, valide_le = case when excluded.geom is null then villages.valide_le end
   returning uid into u;
   return u;
 end $$;
@@ -464,6 +680,17 @@ drop trigger if exists trg_noter_decision on foncier.parcelles;
 create trigger trg_noter_decision after update on foncier.parcelles for each row
   when (old.validation is distinct from new.validation) execute function foncier.noter_decision();
 
+create or replace function foncier.noter_decision_village()
+returns trigger language plpgsql security definer set search_path = foncier as $$
+begin
+  insert into journal_decisions (parcelle_uid, num_demande, avant, apres, commentaire, par)
+  values (new.uid, 'Village ' || new.nom, old.validation, new.validation, new.commentaire_chef, new.valide_par);
+  return null;
+end $$;
+drop trigger if exists trg_noter_decision on foncier.villages;
+create trigger trg_noter_decision after update on foncier.villages for each row
+  when (old.validation is distinct from new.validation) execute function foncier.noter_decision_village();
+
 -- ---------- Droits ----------
 do $$
 begin
@@ -474,7 +701,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['ref_limites','regles_controle','villages','parcelles','sommets','voisins','profils','journal_decisions'] loop
+  foreach t in array array['ref_limites','regles_controle','villages','parcelles','sommets','voisins','sommets_village','troncons_village','profils','journal_decisions'] loop
     execute format('alter table foncier.%I enable row level security', t);
     execute format('revoke all on foncier.%I from anon, authenticated', t);
     execute format('grant select on foncier.%I to authenticated', t);
@@ -484,6 +711,8 @@ end $$;
 create policy lecture on foncier.ref_limites for select to authenticated using (est_chef() or mon_agent() is not null);
 create policy lecture on foncier.regles_controle for select to authenticated using (est_chef() or mon_agent() is not null);
 create policy lecture on foncier.villages for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.sommets_village for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.troncons_village for select to authenticated using (est_chef() or mon_agent() is not null);
 create policy lecture on foncier.parcelles for select to authenticated using (est_chef() or agent = mon_agent());
 create policy lecture on foncier.sommets for select to authenticated
   using (exists (select 1 from foncier.parcelles p where p.uid = parcelle_uid));
@@ -495,6 +724,9 @@ create policy lecture on foncier.journal_decisions for select to authenticated u
 grant update (validation, commentaire_chef) on foncier.parcelles to authenticated;
 drop policy if exists decision on foncier.parcelles;
 create policy decision on foncier.parcelles for update to authenticated using (est_chef()) with check (est_chef());
+grant update (validation, commentaire_chef) on foncier.villages to authenticated;
+drop policy if exists decision on foncier.villages;
+create policy decision on foncier.villages for update to authenticated using (est_chef()) with check (est_chef());
 grant update (nom, role, actif, agent) on foncier.profils to authenticated;
 drop policy if exists equipe on foncier.profils;
 create policy equipe on foncier.profils for update to authenticated using (est_chef()) with check (est_chef());
@@ -502,22 +734,23 @@ grant update on foncier.regles_controle to authenticated;
 drop policy if exists reglage on foncier.regles_controle;
 create policy reglage on foncier.regles_controle for update to authenticated using (est_chef()) with check (est_chef());
 
-revoke all on foncier.controle_parcelles, foncier.sommets_carte, foncier.villages_carte from anon, authenticated;
-grant select on foncier.controle_parcelles, foncier.sommets_carte, foncier.villages_carte to authenticated;
+revoke all on foncier.controle_parcelles, foncier.sommets_carte, foncier.controle_villages, foncier.bornes_carte from anon, authenticated;
+grant select on foncier.controle_parcelles, foncier.sommets_carte, foncier.controle_villages, foncier.bornes_carte to authenticated;
 
 -- QField : saisir et corriger, jamais décider ni supprimer une parcelle
 alter role qfield_cadastre set search_path = foncier, extensions;   -- sinon QGIS ne trouve pas PostGIS
 grant usage on schema foncier, extensions to qfield_cadastre;
-grant select on foncier.ref_limites, foncier.villages, foncier.parcelles, foncier.sommets, foncier.voisins to qfield_cadastre;
+grant select on foncier.ref_limites, foncier.villages, foncier.parcelles, foncier.sommets, foncier.voisins,
+  foncier.sommets_village, foncier.troncons_village to qfield_cadastre;
 grant insert on foncier.parcelles to qfield_cadastre;  -- les champs de décision sont remis à zéro par trg_proteger_decision
 grant update (num_demande, village_uid, demandeur, num_piece, type_cf, mode_acces, date_cession, cession_avec_cf,
   superficie_declaree_ha, litige, litige_detail, date_constat, projet, ota, point_rattachement, agent, remarques)
   on foncier.parcelles to qfield_cadastre;
-grant insert, update, delete on foncier.sommets, foncier.voisins to qfield_cadastre;
+grant insert, update, delete on foncier.sommets, foncier.voisins, foncier.sommets_village, foncier.troncons_village to qfield_cadastre;
 do $$
 declare t text;
 begin
-  foreach t in array array['ref_limites','villages','parcelles','sommets','voisins'] loop
+  foreach t in array array['ref_limites','villages','parcelles','sommets','voisins','sommets_village','troncons_village'] loop
     execute format('drop policy if exists terrain on foncier.%I', t);
     execute format('create policy terrain on foncier.%I to qfield_cadastre using (true) with check (true)', t);
   end loop;

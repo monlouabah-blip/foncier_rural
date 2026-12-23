@@ -3,15 +3,34 @@
 begin;
 set local search_path = foncier, extensions;
 delete from parcelles where num_demande like 'DEMO-%';
-delete from villages where nom = 'Village DEMO';
+delete from villages where nom like 'Village DEMO%';
 
 create function pg_temp.pt(x double precision, y double precision) returns geometry language sql as
 $$ select st_transform(st_setsrid(st_makepoint(246000 + x, 763000 + y), 32630), 4326) $$;
 
-insert into villages (region, departement, sous_prefecture, nom, geom)
-select 'Région DEMO', 'Département DEMO', 'Sous-préfecture DEMO', 'Village DEMO',
-       st_multi(st_makepolygon(st_makeline(array(select pg_temp.pt(x, y) from (values
-         (1,60,120),(2,20,900),(3,90,1820),(4,820,1900),(5,1640,1860),(6,1720,1050),(7,1680,170),(8,900,90),(9,60,120)) q(i,x,y) order by i))));
+-- Étape 1 : deux villages voisins, bornés sur le terrain. Le premier est bon et validé, le second a des erreurs voulues.
+insert into villages (region, departement, sous_prefecture, nom) values
+ ('Région DEMO', 'Département DEMO', 'Sous-préfecture DEMO', 'Village DEMO'),
+ ('Région DEMO', 'Département DEMO', 'Sous-préfecture DEMO', 'Village DEMO 2');
+insert into sommets_village (village_uid, num, type_sommet, precision_cm, photo, point_rattachement, agent, leve_le, gps_lon, gps_lat, geom)
+select v.uid, i, 'BL', 20 + (i * 13) % 40, case when nom = 'Village DEMO 2' and i = 6 then null else 'demo_village_' || i || '.jpg' end, 'Station DEMO', 'Agent ' || q.agent,
+       timestamptz '2026-12-07 08:00+00' + (i * 20 + q.agent * 1440) * interval '1 minute',
+       st_x(pg_temp.pt(x + 1, y - 1)), st_y(pg_temp.pt(x + 1, y - 1)), pg_temp.pt(x, y)
+  from villages v join (values
+   ('Village DEMO',1,1,60,120),('Village DEMO',1,2,40,510),('Village DEMO',1,3,20,900),('Village DEMO',1,4,55,1360),('Village DEMO',1,5,90,1820),
+   ('Village DEMO',1,6,455,1860),('Village DEMO',1,7,820,1900),('Village DEMO',1,8,1230,1880),('Village DEMO',1,9,1640,1860),('Village DEMO',1,10,1680,1455),
+   ('Village DEMO',1,11,1720,1050),('Village DEMO',1,12,1700,610),('Village DEMO',1,13,1680,170),('Village DEMO',1,14,1290,130),('Village DEMO',1,15,900,90),('Village DEMO',1,16,480,105),
+   ('Village DEMO 2',2,1,1680,170),('Village DEMO 2',2,2,1700,610),('Village DEMO 2',2,3,1720,1050),('Village DEMO 2',2,4,1680,1455),('Village DEMO 2',2,5,1640,1860),
+   ('Village DEMO 2',2,6,2080,1900),('Village DEMO 2',2,7,2480,1830),('Village DEMO 2',2,8,2530,1120),('Village DEMO 2',2,9,2510,650),('Village DEMO 2',2,10,2450,200),('Village DEMO 2',2,11,2060,150)
+  ) q(village, agent, i, x, y) on q.village = v.nom;
+insert into troncons_village (village_uid, sommet_debut, sommet_fin, nature, nom, accord, pv_signe, date_pv)
+select v.uid, d, f, nature, voisin, accord, pv, '2026-12-10' from villages v join (values
+   ('Village DEMO',1,5,'VILLAGE','Village Ouest DEMO','ACCORD',true),('Village DEMO',5,9,'FORET','Forêt DEMO','ACCORD',true),
+   ('Village DEMO',9,13,'VILLAGE','Village DEMO 2','ACCORD',true),('Village DEMO',13,1,'COURSDEAU','Rivière DEMO','ACCORD',true),
+   ('Village DEMO 2',1,5,'VILLAGE','Village DEMO','ACCORD',true),('Village DEMO 2',5,7,'VILLAGE','Village Nord DEMO','DESACCORD',false),
+   ('Village DEMO 2',7,10,'VILLAGE','Village Est DEMO','ACCORD',true),('Village DEMO 2',10,1,'COURSDEAU','Rivière DEMO','ACCORD',true)
+  ) q(village, d, f, nature, voisin, accord, pv) on q.village = v.nom;
+update villages set validation = 'VALIDEE', valide_par = 'Chef DEMO', valide_le = '2026-12-11 10:00+00' where nom = 'Village DEMO';
 
 -- Points communs du parcellaire : les parcelles voisines utilisent exactement les mêmes
 create temp table noeud (n text primary key, x double precision, y double precision) on commit drop;

@@ -10,6 +10,8 @@
 - **Couleurs du site afor.ci** (blanc, vert #009E60, orange #F38030), sans son logo : l'appli n'est pas officielle.
 - **QField écrit directement dans la base.** Écarté : un robot d'import, trop lent sur l'appli eau.
 - **Équipe et villages se règlent dans l'appli**, sans SQL.
+- **La limite du village se lève sur le terrain, avant les parcelles.** Hénoc : il n'existe pas de limites prêtes. Le chef peut quand même charger une limite officielle depuis un fichier.
+- **Une parcelle dans un village non validé est signalée**, mais pas bloquée.
 
 ## Sécurité
 Testé sur une base locale : un agent ne voit que ses parcelles, ne valide pas, ne change ni son rôle ni les règles ; un compte non relié ou désactivé ne voit rien ; un visiteur non connecté non plus ; QField ne peut ni décider ni supprimer une parcelle ; il reste toujours un chef actif. L'appli connectée a été essayée avec un compte chef et un compte agent, à travers PostgREST (le moteur d'API de Supabase) et une connexion simulée.

@@ -11,9 +11,10 @@
   const nb = (x, d = 2) => x == null ? '–' : Number(x).toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
   const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? 's' : ''}`;
 
-  const ETAT = { OK: 'Sans erreur', A_VERIFIER: 'À vérifier', A_CORRIGER: 'À corriger' };
+  const ETAT = { OK: 'Sans erreur', A_VERIFIER: 'À vérifier', A_CORRIGER: 'À corriger', A_LEVER: 'À lever' };
   const REMPLI = { OK: '#009e60', A_VERIFIER: '#f38030', A_CORRIGER: '#b2182b' };
   const DECISION = { VALIDEE: 'Validée par le chef', REJETEE: 'Rejetée par le chef', A_CONTROLER: 'Pas encore de décision' };
+  const DECISION_VILLAGE = { VALIDEE: 'Limite validée par le chef', REJETEE: 'Limite rejetée par le chef', A_CONTROLER: 'Pas encore de décision' };
   const FAMILLES = {
     Limites: 'Pas de chevauchement, bien raccordée, dans le village',
     Bornes: 'Assez de bornes, bien placées, assez précises',
@@ -21,6 +22,13 @@
     Dossier: 'Pièces et dates présentes',
     Agent: 'Agent sur place, photos présentes, durée normale',
   };
+  const FAMILLES_VILLAGE = {
+    Limites: "Limite fermée, sans empiéter sur un autre village",
+    Bornes: 'Bornes assez proches et assez précises',
+    Voisins: 'Tour complet, voisins d\'accord et PV signés',
+    Agent: 'Agent sur place, photos présentes',
+  };
+  const NATURE = { VILLAGE: 'Village', DOMAINE_PUBLIC: 'Domaine public', COURSDEAU: 'Cours d\'eau', FORET: 'Forêt' };
   const e = { moi: null, villages: [], parcelles: [], carte: null, couche: null, plan: null, ouverte: null };
 
   // ------------------------------------------------------------ démarrage
@@ -33,6 +41,7 @@
     $('#quitter').hidden = $('#export').hidden = !!source.demo;
     $('#t-reglages').hidden = source.demo || e.moi.role !== 'chef';
     await charger();
+    if (!e.parcelles.length) $('#t-villages').click();   // au début du projet, on commence par les villages
     if (e.moi.lie === false) dire("Ton compte n'est pas encore relié à ton nom d'agent. Demande au chef de le faire.");
   }
   function dire(t) { $('#message').textContent = t || ''; $('#message').hidden = !t; }
@@ -57,19 +66,19 @@
     const v = e.villages[0];
     $('#pied').textContent = (e.villages.length === 1 ? `${v.nom}, ${v.sous_prefecture}. ` : '') +
       "Contrôles tirés des textes de l'AFOR. Cette appli n'est pas un outil officiel de l'AFOR.";
-    rendreListe(); rendreAgents(); if (e.carte) rendreCarte();
+    rendreListe(); rendreVillages(); rendreAgents(); if (e.carte) rendreCarte();
   }
 
   // ------------------------------------------------------------ liste
   // Petit croquis de la parcelle, nord en haut
   function croquis(p) {
-    const pts = p.geojson?.coordinates?.[0];
+    const pts = p.geojson?.type === 'MultiPolygon' ? p.geojson.coordinates[0]?.[0] : p.geojson?.coordinates?.[0];
     if (!pts) return '<svg class="croquis" viewBox="0 0 84 84" aria-hidden="true"></svg>';
     const k = Math.cos(pts[0][1] * Math.PI / 180), xs = pts.map(q => q[0] * k), ys = pts.map(q => -q[1]);
     const x0 = Math.min(...xs), y0 = Math.min(...ys), l = Math.max(...xs) - x0, h = Math.max(...ys) - y0, z = 72 / Math.max(l, h);
     const xy = pts.map((_, i) => [6 + (xs[i] - x0) * z + (72 - l * z) / 2, 6 + (ys[i] - y0) * z + (72 - h * z) / 2].map(n => n.toFixed(1)));
     return `<svg class="croquis" viewBox="0 0 84 84" aria-hidden="true"><polygon points="${xy.map(q => q.join()).join(' ')}"/>${
-      xy.slice(1).map(q => `<circle cx="${q[0]}" cy="${q[1]}" r="2.6"/>`).join('')}</svg>`;
+      (p.geojson.type === 'MultiPolygon' ? [] : xy.slice(1)).map(q => `<circle cx="${q[0]}" cy="${q[1]}" r="2.6"/>`).join('')}</svg>`;
   }
   const badge = p => `<span class="etat ${esc(p.controle)}">${ETAT[p.controle]}</span>`;
 
@@ -89,6 +98,20 @@
   $('#recherche').addEventListener('input', rendreListe);
   $('#liste').addEventListener('click', ev => { const b = ev.target.closest('[data-uid]'); if (b) ouvrir(b.dataset.uid); });
 
+  // ------------------------------------------------------------ villages
+  function rendreVillages() {
+    $('#villages').innerHTML = e.villages.map(v => `<li><button data-uid="${esc(v.uid)}">${croquis(v)}<span>
+        <span class="ligne1"><span class="num">${esc(v.nom)}</span>${badge(v)}</span>
+        <span class="doux">${esc(v.sous_prefecture)}${v.superficie_ha == null ? '' : `, ${nb(v.superficie_ha, 0)} ha`}${v.nb_bornes ? `, ${pluriel(v.nb_bornes, 'borne')}` : ''}</span>
+        ${v.controle === 'A_LEVER' ? '<span class="motif">Aucune borne pour le moment</span>' : ''}
+        ${v.motifs.slice(0, 2).map(m => `<span class="motif">${esc(m.texte)}</span>`).join('')}
+        ${v.motifs.length > 2 ? `<span class="motif doux">et ${pluriel(v.motifs.length - 2, 'autre')}</span>` : ''}
+        ${v.validation !== 'A_CONTROLER' ? `<span class="decision">${DECISION_VILLAGE[v.validation]}</span>` : ''}
+      </span></button></li>`).join('') || `<li class="vide">Aucun village. ${e.moi.role === 'chef' ? 'Ajoute le premier ci-dessous.' : 'Le chef doit en ajouter un.'}</li>`;
+    $('#form-village').hidden = source.demo || e.moi.role !== 'chef';
+  }
+  $('#villages').addEventListener('click', ev => { const b = ev.target.closest('[data-uid]'); if (b) ouvrir(b.dataset.uid); });
+
   // ------------------------------------------------------------ agents
   function rendreAgents() {
     const par = Map.groupBy ? Map.groupBy(e.parcelles, p => p.agent) : e.parcelles.reduce((m, p) => m.set(p.agent, [...(m.get(p.agent) || []), p]), new Map());
@@ -104,7 +127,7 @@
   // ------------------------------------------------------------ onglets et carte
   document.querySelectorAll('[role=tab]').forEach(b => b.addEventListener('click', () => {
     document.querySelectorAll('[role=tab]').forEach(x => x.setAttribute('aria-selected', x === b));
-    for (const v of ['liste', 'carte', 'agents', 'reglages']) $('#v-' + v).hidden = v !== b.dataset.vue;
+    for (const v of ['villages', 'liste', 'carte', 'agents', 'reglages']) $('#v-' + v).hidden = v !== b.dataset.vue;
     if (b.dataset.vue === 'carte') { if (!e.carte) creerCarte(); e.carte.invalidateSize(); rendreCarte(); }
     if (b.dataset.vue === 'reglages') rendreReglages();
   }));
@@ -118,7 +141,7 @@
   function rendreCarte() {
     e.couche.clearLayers();
     const bornes = L.latLngBounds([]);
-    for (const v of e.villages) if (v.geojson) bornes.extend(L.geoJSON(v.geojson, { interactive: false, style: { color: getComputedStyle(document.body).color, weight: 3, dashArray: '10 7', fill: false } }).addTo(e.couche).getBounds());
+    for (const v of e.villages) if (v.geojson) bornes.extend(L.geoJSON(v.geojson, { interactive: false, style: { color: v.validation === 'VALIDEE' ? '#333' : '#f38030', weight: 3, dashArray: '10 7', fill: false } }).addTo(e.couche).getBounds());
     for (const p of e.parcelles) {
       if (!p.geojson) continue;
       const g = L.geoJSON(p.geojson, { style: { color: '#000', weight: 1.5, fillColor: REMPLI[p.controle], fillOpacity: .72 } }).addTo(e.couche);
@@ -135,57 +158,65 @@
   fiche.addEventListener('close', () => { e.plan?.remove(); e.plan = null; e.ouverte = null; });
 
   async function ouvrir(uid) {
-    const p = e.parcelles.find(x => x.uid === uid); if (!p) return;
+    const village = e.villages.some(x => x.uid === uid);
+    const p = (village ? e.villages : e.parcelles).find(x => x.uid === uid); if (!p) return;
     e.ouverte = uid;
-    $('#fiche-titre').textContent = p.num_demande;
+    $('#fiche-titre').textContent = village ? p.nom : p.num_demande;
     $('#fiche-corps').innerHTML = '<p>Chargement…</p>';
     if (!fiche.open) fiche.showModal();
     let d;
-    try { d = await source.detail(uid); } catch { $('#fiche-corps').innerHTML = '<p>Impossible de charger la fiche. Vérifie ta connexion.</p>'; return; }
+    try { d = await source.detail(uid, village); } catch { $('#fiche-corps').innerHTML = '<p>Impossible de charger la fiche. Vérifie ta connexion.</p>'; return; }
     if (e.ouverte !== uid) return;   // une autre fiche a été ouverte entre-temps
-    const infos = [['Demandeur', p.demandeur], ["Pièce d'identité", p.num_piece || 'manquante'], ['Superficie mesurée', nb(p.superficie_ha, 4) + ' ha'],
+    const decision = village ? DECISION_VILLAGE : DECISION, lettre = village ? 'B' : 'S';
+    const infos = village ? [['Superficie', p.superficie_ha == null ? 'inconnue' : nb(p.superficie_ha, 1) + ' ha'], ['Périmètre', p.perimetre_m == null ? 'inconnu' : nb(p.perimetre_m / 1000, 1) + ' km'],
+      ['Bornes', p.nb_bornes], ['Levée par', p.agents || 'personne'], ['Sous-préfecture', p.sous_prefecture], ['Département', p.departement], ['Région', p.region],
+      ['Origine de la limite', { LEVE: 'Levée sur le terrain', FICHIER: 'Fichier chargé par le chef' }[p.limite_source] || 'pas encore levée']]
+    : [['Demandeur', p.demandeur], ["Pièce d'identité", p.num_piece || 'manquante'], ['Superficie mesurée', nb(p.superficie_ha, 4) + ' ha'],
       ['Superficie déclarée', p.superficie_declaree_ha == null ? 'non renseignée' : nb(p.superficie_declaree_ha, 1) + ' ha'], ['Périmètre', nb(p.perimetre_m, 0) + ' m'],
       ['Type de certificat', p.type_cf === 'COLLECTIF' ? 'Collectif' : 'Individuel'],
       ["Mode d'accès", { HERITAGE: 'Héritage', ACHAT: 'Achat', DON: 'Don', AUTRE: 'Autre' }[p.mode_acces] + (p.date_cession ? ', le ' + jour(p.date_cession) : '')],
       ['PV des limites', jour(p.date_constat)], ['Levée par', p.agent], ['Village', p.village]];
     $('#fiche-corps').innerHTML = `
-      <div class="ligne1"><span class="doux">${esc(p.demandeur)}, ${nb(p.superficie_ha)} ha</span>${badge(p)}</div>
-      ${p.geojson ? '<div id="plan" role="img" aria-label="Plan de la parcelle avec ses sommets et ses voisins"></div><p class="doux">Rond : borne. Petit point : sommet sans borne. Croix rouge : agent à plus de 20 m du sommet.</p>' : ''}
+      <div class="ligne1"><span class="doux">${village ? esc(p.sous_prefecture) : `${esc(p.demandeur)}, ${nb(p.superficie_ha)} ha`}</span>${badge(p)}</div>
+      ${p.geojson ? `<div id="plan" role="img" aria-label="Plan avec les bornes et les voisins"></div><p class="doux">Rond : borne. ${village ? '' : 'Petit point : sommet sans borne. '}Croix rouge : agent à plus de 20 m du point.</p>` : ''}
       <h3>Contrôles</h3>
-      ${Object.entries(FAMILLES).map(([f, bien]) => {
+      ${p.controle === 'A_LEVER' ? '<p>Les agents n\'ont encore envoyé aucune borne. La limite se dessinera toute seule à partir de la troisième.</p>' : Object.entries(village ? FAMILLES_VILLAGE : FAMILLES).map(([f, bien]) => {
         const ms = p.motifs.filter(m => m.famille === f);
         const cl = !ms.length ? 'bon' : ms.some(m => m.bloquant) ? 'rouge' : 'orange';
         return `<div class="famille"><b class="${cl}" aria-hidden="true">${{ bon: '✓', rouge: '✕', orange: '!' }[cl]}</b><div><b>${f}</b>${
           ms.map(m => `<p class="${m.bloquant ? 'rouge' : 'orange'}">${esc(m.texte)}<br><small>${esc(m.source)}</small></p>`).join('') || `<p class="doux">${bien}</p>`}</div></div>`;
       }).join('')}
       ${p.motifs.length ? '<button id="copier" class="btn">Copier le message pour l\'agent</button>' : ''}
-      ${e.moi.role === 'chef' ? `<div class="bloc"><h3>Ta décision</h3>
-        <p>${DECISION[p.validation]}${p.valide_le ? `, le ${heure(p.valide_le)} par ${esc(p.valide_par)}` : ''}</p>
+      ${p.controle === 'A_LEVER' ? '' : e.moi.role === 'chef' ? `<div class="bloc"><h3>Ta décision</h3>
+        <p>${decision[p.validation]}${p.valide_le ? `, le ${heure(p.valide_le)} par ${esc(p.valide_par)}` : ''}</p>
         <label for="commentaire">Commentaire</label><textarea id="commentaire" rows="2">${esc(p.commentaire_chef)}</textarea>
         <div class="boutons"><button class="btn rejeter" data-d="REJETEE">Rejeter</button><button class="btn valider" data-d="VALIDEE">Valider</button></div>
         <p id="erreur-decision" class="erreur" role="alert"></p></div>`
-      : `<div class="bloc"><h3>Décision du chef</h3><p>${DECISION[p.validation]}</p>${p.commentaire_chef ? `<p>${esc(p.commentaire_chef)}</p>` : ''}</div>`}
-      <h3>Voisins</h3>
-      <table><thead><tr><th>Limite</th><th>Voisin</th><th>Signature</th></tr></thead><tbody>${d.voisins.map(v => `<tr><td>S${v.sommet_debut} à S${v.sommet_fin}</td>
-        <td>${esc(v.nom || 'sans nom')}<br><span class="doux">${esc(v.libelle)}</span></td>
-        <td>${!v.signature_requise ? 'Pas demandée' : { SIGNEE: 'Signé', CARENCE: 'Carence', ABSENTE: '<b class="rouge">Absente</b>' }[v.signature]}</td></tr>`).join('')}</tbody></table>
-      <h3>Sommets</h3>
-      <table><thead><tr><th>N°</th><th>Type</th><th>Précision</th><th>Photo</th></tr></thead><tbody>${d.sommets.map(s => `<tr><td>S${s.num}</td>
-        <td>${s.type_sommet === 'BL' ? 'Borne' : 'Sans borne'}</td><td>${s.precision_cm == null ? '–' : nb(s.precision_cm, 0) + ' cm'}</td><td>${s.photo_presente ? 'Oui' : 'Non'}</td></tr>`).join('')}</tbody></table>
-      <h3>Dossier</h3><dl class="infos">${infos.map(([t, x]) => `<div><dt>${t}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>`;
+      : `<div class="bloc"><h3>Décision du chef</h3><p>${decision[p.validation]}</p>${p.commentaire_chef ? `<p>${esc(p.commentaire_chef)}</p>` : ''}</div>`}
+      ${d.voisins.length ? `<h3>Voisins</h3>
+      <table><thead><tr><th>Limite</th><th>Voisin</th><th>${village ? 'Accord et PV' : 'Signature'}</th></tr></thead><tbody>${d.voisins.map(v => `<tr><td>${lettre}${v.sommet_debut} à ${lettre}${v.sommet_fin}</td>
+        <td>${esc(v.nom || 'sans nom')}<br><span class="doux">${esc(village ? NATURE[v.nature] : v.libelle)}</span></td>
+        <td>${village ? accordVillage(v) : !v.signature_requise ? 'Pas demandée' : { SIGNEE: 'Signé', CARENCE: 'Carence', ABSENTE: '<b class="rouge">Absente</b>' }[v.signature]}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${d.sommets.length ? `<h3>${village ? 'Bornes' : 'Sommets'}</h3>
+      <table><thead><tr><th>N°</th><th>Type</th><th>Précision</th><th>Photo</th></tr></thead><tbody>${d.sommets.map(s => `<tr><td>${lettre}${s.num}</td>
+        <td>${{ BL: 'Borne', NB: 'Sans borne', BT1: 'Témoin', BT2: 'Témoins (2)' }[s.type_sommet]}</td><td>${s.precision_cm == null ? '–' : nb(s.precision_cm, 0) + ' cm'}</td><td>${s.photo_presente ? 'Oui' : 'Non'}</td></tr>`).join('')}</tbody></table>` : ''}
+      <h3>${village ? 'Le village' : 'Dossier'}</h3><dl class="infos">${infos.map(([t, x]) => `<div><dt>${t}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>`;
     fiche.scrollTop = 0;
-    if (p.geojson) dessinerPlan(p, d);
-    $('#copier')?.addEventListener('click', () => copier(p));
-    fiche.querySelectorAll('[data-d]').forEach(b => b.addEventListener('click', () => decider(p, b.dataset.d)));
+    if (p.geojson) dessinerPlan(p, d, village);
+    $('#copier')?.addEventListener('click', () => copier(p, village));
+    fiche.querySelectorAll('[data-d]').forEach(b => b.addEventListener('click', () => decider(p, b.dataset.d, village)));
   }
 
+  const accordVillage = v => (['VILLAGE', 'DOMAINE_PUBLIC'].includes(v.nature) ? { ACCORD: "D'accord", DESACCORD: '<b class="rouge">Désaccord</b>', ABSENT: '<b class="rouge">Pas venu</b>' }[v.accord] + '<br>' : '')
+    + (v.pv_signe ? 'PV signé' : '<b class="rouge">PV non signé</b>');
+
   // Plan façon AFOR : parcelle grise, trait noir, sommets blancs numérotés, voisins en italique
-  function dessinerPlan(p, d) {
+  function dessinerPlan(p, d, village) {
     e.plan?.remove();
     const c = e.plan = L.map('plan', { zoomControl: false, attributionControl: false, scrollWheelZoom: false, zoomSnap: .25 });
     fond(c);
     for (const a of e.parcelles) if (a.uid !== p.uid && a.geojson) L.geoJSON(a.geojson, { interactive: false, style: { color: '#777', weight: 1, fill: false } }).addTo(c);
-    for (const v of e.villages) if (v.geojson) L.geoJSON(v.geojson, { interactive: false, style: { color: '#000', weight: 2, dashArray: '8 6', fill: false } }).addTo(c);
+    for (const v of e.villages) if (v.uid !== p.uid && v.geojson) L.geoJSON(v.geojson, { interactive: false, style: { color: '#000', weight: 2, dashArray: '8 6', fill: false } }).addTo(c);
     const g = L.geoJSON(p.geojson, { interactive: false, style: { color: '#000', weight: 2, fillColor: '#262626', fillOpacity: .15 } }).addTo(c);
     c.fitBounds(g.getBounds(), { padding: [108, 44] });
     for (const a of e.parcelles) if (a.uid !== p.uid && a.geojson && p.geojson) {   // zones de chevauchement signalées
@@ -196,8 +227,8 @@
     const texte = (ll, t, cl, dir = 'center') => L.tooltip({ permanent: true, direction: dir, offset: [0, 0], className: 'etiq ' + cl, interactive: false }).setLatLng(ll).setContent(esc(t)).addTo(c);
     for (const s of d.sommets) {
       if (s.gps_lat != null && c.distance([s.lat, s.lon], [s.gps_lat, s.gps_lon]) > 20) L.marker([s.gps_lat, s.gps_lon], { interactive: false, icon: L.divIcon({ className: '', html: '<svg width="10" height="10" style="display:block"><path d="M1 1l8 8M9 1l-8 8" stroke="#b2182b" stroke-width="2"/></svg>', iconSize: [10, 10] }) }).addTo(c);
-      L.circleMarker([s.lat, s.lon], { interactive: false, radius: s.type_sommet === 'BL' ? 6 : 2.5, color: '#000', weight: 1.5, fillColor: s.type_sommet === 'BL' ? '#fff' : '#000', fillOpacity: 1 }).addTo(c);
-      if (s.type_sommet === 'BL') texte(pousse(s.lat, s.lon, 15), 'S' + s.num, '');
+      L.circleMarker([s.lat, s.lon], { interactive: false, radius: s.type_sommet !== 'NB' ? (village ? 5 : 6) : 2.5, color: '#000', weight: 1.5, fillColor: s.type_sommet !== 'NB' ? '#fff' : '#000', fillOpacity: 1 }).addTo(c);
+      if (s.type_sommet !== 'NB') texte(pousse(s.lat, s.lon, 15), (village ? 'B' : 'S') + s.num, '');
     }
     const n = d.sommets.length;
     for (const v of d.voisins) {   // nom au milieu du tronçon
@@ -207,29 +238,27 @@
       const lat = (a.lat + b.lat) / 2, lon = (a.lon + b.lon) / 2;
       const q = c.latLngToContainerPoint([lat, lon]).subtract(c.latLngToContainerPoint(centre));
       const cote = Math.abs(q.x) > Math.abs(q.y);   // à gauche ou à droite : le nom part vers l'extérieur
-      texte(pousse(lat, lon, cote ? 6 : 24), v.nom || 'sans nom', 'voisin', cote ? (q.x < 0 ? 'left' : 'right') : 'center');
+      texte(pousse(lat, lon, (cote ? 6 : 24) + (village ? 16 : 0)), v.nom || 'sans nom', 'voisin', cote ? (q.x < 0 ? 'left' : 'right') : 'center');
     }
   }
 
-  async function copier(p) {
-    const t = `Parcelle ${p.num_demande} (${p.demandeur})\nÀ revoir :\n` + p.motifs.map(m => '- ' + m.texte).join('\n');
+  async function copier(p, village) {
+    const t = `${village ? `Limite du village ${p.nom}` : `Parcelle ${p.num_demande} (${p.demandeur})`}\nÀ revoir :\n` + p.motifs.map(m => '- ' + m.texte).join('\n');
     try { await navigator.clipboard.writeText(t); $('#copier').textContent = 'Message copié, colle-le dans WhatsApp'; }
     catch { $('#copier').textContent = 'Copie impossible sur ce téléphone'; }
   }
 
-  async function decider(p, validation) {
+  async function decider(p, validation, village) {
     const com = $('#commentaire').value.trim(), err = $('#erreur-decision');
     if (!com && validation === 'REJETEE') { err.textContent = "Écris un commentaire : l'agent doit savoir quoi corriger."; $('#commentaire').focus(); return; }
     if (!com && p.controle === 'A_CORRIGER') { err.textContent = 'Il reste des erreurs. Écris pourquoi tu valides quand même.'; $('#commentaire').focus(); return; }
     fiche.querySelectorAll('[data-d]').forEach(b => { b.disabled = true; });
-    try { await source.decider(p.uid, validation, com); fiche.close(); await charger(); dire(`${p.num_demande} : ${DECISION[validation].toLowerCase()}.`); }
+    try { await source.decider(p.uid, validation, com, village); fiche.close(); await charger(); dire(`${village ? p.nom : p.num_demande} : ${(village ? DECISION_VILLAGE : DECISION)[validation].toLowerCase()}.`); }
     catch (x) { err.textContent = 'Enregistrement impossible : ' + x.message; fiche.querySelectorAll('[data-d]').forEach(b => { b.disabled = false; }); }
   }
 
   // ------------------------------------------------------------ réglages (chef)
   async function rendreReglages() {
-    $('#villages').innerHTML = e.villages.map(v => `<li class="carte-reglage"><span><b>${esc(v.nom)}</b>, ${esc(v.sous_prefecture)}<br>
-      <span class="doux">${v.geojson ? 'Limite chargée' : 'Limite manquante : le contrôle « dans le village » ne marche pas encore'}</span></span></li>`).join('') || '<li class="vide">Aucun village. Ajoute le premier ci-dessous.</li>';
     let eq;
     try { eq = await source.equipe(); } catch { $('#equipe').innerHTML = '<p class="erreur">Impossible de charger l\'équipe.</p>'; return; }
     $('#equipe').innerHTML = eq.map((m, i) => `<form class="carte-reglage" data-id="${esc(m.user_id)}"><b>${esc(m.email)}</b><div class="grille">
@@ -255,7 +284,7 @@
     }
     try {
       await source.village({ p_region: $('#v-region').value, p_departement: $('#v-dep').value, p_sous_prefecture: $('#v-sp').value, p_nom: $('#v-nom').value, p_geojson: geo });
-      ev.target.reset(); e.cadree = false; await charger(); rendreReglages();
+      ev.target.reset(); e.cadree = false; await charger(); dire('Village enregistré.'); scrollTo(0, 0);
     } catch (x) { err.textContent = x.message; }
   });
 

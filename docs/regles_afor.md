@@ -6,6 +6,25 @@ Sources
 - **Annexe 3**, normes techniques de délimitation : https://www.observaterra.ci/images/Toolbox/MOI_v31/Annexe%203_Normes-cartographiques_280325_clean.pdf
 - **Procédure** du certificat foncier : https://www.afor.ci/procedures/certificat-foncier
 
+- **Décret** n°2019-263 du 27 mars 2019, délimitation des territoires des villages : https://www.droitci.info/files/120.03.19-Decret-du-27-mars-2019-portant-definition-de-la-procedure-de-delimitation-des-territoires-des-villages.pdf
+
+## La limite du village (étape 1)
+
+| Contrôle | Règle | Source |
+|---|---|---|
+| Bornes aux angles et aux intersections | Chaque point levé est une borne | Décret art. 15 |
+| Distance entre deux bornes | 500 m au plus | Annexe 3, B.1 |
+| Précision | Métrique : 100 cm au plus | Décret art. 16 |
+| Rattachement géodésique | Obligatoire | Décret art. 16 |
+| Tour complet, voisins nommés | Village, domaine, cours d'eau ou forêt | Décret art. 17 |
+| Voisin absent ou en désaccord | Signalé : la procédure prévoit une nouvelle rencontre | Décret art. 12 et 13 |
+| PV de constat | Signé pour chaque tronçon | Décret art. 14 |
+| Borne témoin | La vraie limite passe à côté (route, cours d'eau) : à vérifier | Annexe 3, C.2 |
+
+L'appli ne suit pas la suite de la procédure : un mois de publicité, approbation du village, validation par le comité sous-préfectoral, contrôle du BNETD/CIGN, puis arrêté publié au Journal officiel. « Validée par le chef » veut seulement dire que le levé est bon.
+
+## La parcelle (étape 2)
+
 | Contrôle | Règle | Source |
 |---|---|---|
 | Limite fermée et valide | Pas de géométrie invalide | SCCARTO C22 |

@@ -9,9 +9,10 @@ function sourceDemo() {
     demo: true,
     async session() { return { nom: 'Chef DEMO', role: 'chef' }; },
     async tout() {
-      return { villages: DEMO.villages, parcelles: DEMO.parcelles.map(p => ({ ...p, ...decisions[p.uid] })) };
+      return { villages: DEMO.villages.map(v => ({ ...v, ...decisions[v.uid] })), parcelles: DEMO.parcelles.map(p => ({ ...p, ...decisions[p.uid] })) };
     },
-    async detail(uid) {
+    async detail(uid, village) {
+      if (village) return { sommets: DEMO.bornes.filter(s => s.village_uid === uid), voisins: DEMO.troncons.filter(v => v.village_uid === uid) };
       return { sommets: DEMO.sommets.filter(s => s.parcelle_uid === uid), voisins: DEMO.voisins.filter(v => v.parcelle_uid === uid) };
     },
     async decider(uid, validation, commentaire) {
@@ -43,10 +44,16 @@ function sourceSupabase(cfg) {
     async connecter(email, password) { ok(await sb.auth.signInWithPassword({ email, password })); },
     async quitter() { await sb.auth.signOut(); },
     async tout() {
-      const [villages, parcelles] = await Promise.all([pages('villages_carte', 'nom'), pages('controle_parcelles', 'num_demande')]);
+      const [villages, parcelles] = await Promise.all([pages('controle_villages', 'nom'), pages('controle_parcelles', 'num_demande')]);
       return { villages, parcelles };
     },
-    async detail(uid) {
+    async detail(uid, village) {
+      if (village) {
+        const [b, t] = await Promise.all([
+          sb.from('bornes_carte').select('*').eq('village_uid', uid).order('num'),
+          sb.from('troncons_village').select('*').eq('village_uid', uid).order('sommet_debut')]);
+        return { sommets: ok(b), voisins: ok(t) };
+      }
       const [s, v] = await Promise.all([
         sb.from('sommets_carte').select('*').eq('parcelle_uid', uid).order('num'),
         sb.from('voisins').select('*, ref_limites(libelle, signature_requise)').eq('parcelle_uid', uid).order('sommet_debut')]);
@@ -55,9 +62,9 @@ function sourceSupabase(cfg) {
     async equipe() { return ok(await sb.from('profils').select('user_id, email, nom, role, actif, agent').order('email')); },
     async majMembre(id, champs) { if (!ok(await sb.from('profils').update(champs).eq('user_id', id).select('user_id')).length) throw new Error('Seul le chef peut le faire.'); },
     async village(v) { ok(await sb.rpc('enregistrer_village', v)); },
-    async decider(uid, validation, commentaire) {
+    async decider(uid, validation, commentaire, village) {
       // Le nom et l'heure de la décision sont écrits par la base
-      const d = ok(await sb.from('parcelles').update({ validation, commentaire_chef: commentaire || null }).eq('uid', uid).select('uid'));
+      const d = ok(await sb.from(village ? 'villages' : 'parcelles').update({ validation, commentaire_chef: commentaire || null }).eq('uid', uid).select('uid'));
       if (!d.length) throw new Error('Seul le chef peut décider.');
     },
   };
