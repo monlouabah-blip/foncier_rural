@@ -1,0 +1,47 @@
+name: Préparer les villages
+
+on:
+  workflow_dispatch:
+    inputs:
+      localites:
+        description: "Recharger la liste des villages d'OpenStreetMap"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "13,43 * * * *"   # GitHub peut sauter des passages : le bouton « Run workflow » lance tout de suite
+  push:
+    branches: [main]
+    paths: ["prepa/**", ".github/workflows/preparer.yml"]
+
+permissions:
+  contents: read
+concurrency:
+  group: preparer
+
+jobs:
+  preparer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier les secrets
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: bash .github/adresse.sh
+      - name: Y a-t-il du travail ?
+        id: travail
+        env:
+          LOCALITES: ${{ inputs.localites }}
+        run: |
+          n=$(psql "$SUPABASE_DB_URL" -qAt -v ON_ERROR_STOP=1 -c "select (select count(*) from foncier.preparations where etat = 'DEMANDEE') + (not exists (select 1 from foncier.localites))::int")
+          [ "$LOCALITES" = true ] && n=$((n + 1))
+          echo "n=$n" >> "$GITHUB_OUTPUT"; echo "$n chose(s) à faire"
+      - if: steps.travail.outputs.n != '0'
+        uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: prepa/requirements.txt }
+      - if: steps.travail.outputs.n != '0'
+        run: pip install -q -r prepa/requirements.txt
+      - if: steps.travail.outputs.n != '0'
+        env:
+          LOCALITES: ${{ inputs.localites }}
+        run: python prepa/preparer.py

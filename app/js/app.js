@@ -17,6 +17,7 @@
   const DECISION_VILLAGE = { VALIDEE: 'Limite validée par le chef', REJETEE: 'Limite rejetée par le chef', A_CONTROLER: 'Pas encore de décision' };
   const FAMILLES = {
     Limites: 'Pas de chevauchement, bien raccordée, dans le village',
+    Conflits: "Rien trouvé sur les cartes : eau, routes, forêts classées, permis miniers",
     Bornes: 'Assez de bornes, bien placées, assez précises',
     Voisins: 'Tour complet, noms et signatures présents',
     Dossier: 'Pièces et dates présentes',
@@ -24,6 +25,7 @@
   };
   const FAMILLES_VILLAGE = {
     Limites: "Limite fermée, sans empiéter sur un autre village",
+    Conflits: "Rien trouvé sur les cartes : forêts classées, aires protégées, permis miniers, autres villages",
     Bornes: 'Bornes assez proches et assez précises',
     Voisins: 'Tour complet, voisins d\'accord et PV signés',
     Agent: 'Agent sur place, photos présentes',
@@ -155,7 +157,7 @@
   // ------------------------------------------------------------ fiche
   const fiche = $('#fiche');
   $('#fermer').addEventListener('click', () => fiche.close());
-  fiche.addEventListener('close', () => { e.plan?.remove(); e.plan = null; e.ouverte = null; });
+  fiche.addEventListener('close', () => { e.plan?.remove(); e.prepa?.remove(); e.plan = e.prepa = null; e.ouverte = null; });
 
   async function ouvrir(uid) {
     const village = e.villages.some(x => x.uid === uid);
@@ -165,8 +167,9 @@
     $('#fiche-corps').innerHTML = '<p>Chargement…</p>';
     if (!fiche.open) fiche.showModal();
     let d;
-    try { d = await source.detail(uid, village); } catch { $('#fiche-corps').innerHTML = '<p>Impossible de charger la fiche. Vérifie ta connexion.</p>'; return; }
+    try { d = await source.detail(uid, village, p.village_uid); } catch { $('#fiche-corps').innerHTML = '<p>Impossible de charger la fiche. Vérifie ta connexion.</p>'; return; }
     if (e.ouverte !== uid) return;   // une autre fiche a été ouverte entre-temps
+    e.plan?.remove(); e.prepa?.remove(); e.plan = e.prepa = null;
     const decision = village ? DECISION_VILLAGE : DECISION, lettre = village ? 'B' : 'S';
     const infos = village ? [['Superficie', p.superficie_ha == null ? 'inconnue' : nb(p.superficie_ha, 1) + ' ha'], ['Périmètre', p.perimetre_m == null ? 'inconnu' : nb(p.perimetre_m / 1000, 1) + ' km'],
       ['Bornes', p.nb_bornes], ['Levée par', p.agents || 'personne'], ['Sous-préfecture', p.sous_prefecture], ['Département', p.departement], ['Région', p.region],
@@ -178,7 +181,8 @@
       ['PV des limites', jour(p.date_constat)], ['Levée par', p.agent], ['Village', p.village]];
     $('#fiche-corps').innerHTML = `
       <div class="ligne1"><span class="doux">${village ? esc(p.sous_prefecture) : `${esc(p.demandeur)}, ${nb(p.superficie_ha)} ha`}</span>${badge(p)}</div>
-      ${p.geojson ? `<div id="plan" role="img" aria-label="Plan avec les bornes et les voisins"></div><p class="doux">Rond : borne. ${village ? '' : 'Petit point : sommet sans borne. '}Croix rouge : agent à plus de 20 m du point.</p>` : ''}
+      ${p.geojson ? `<div id="plan" role="img" aria-label="Plan avec les bornes et les voisins"></div><p class="doux">Rond : borne. ${village ? '' : 'Petit point : sommet sans borne. '}Croix rouge : agent à plus de 20 m du point.${legendeZones(d.zones)}</p>` : ''}
+      ${village && p.controle === 'A_LEVER' ? prepaHtml(d.prepa) : ''}
       <h3>Contrôles</h3>
       ${p.controle === 'A_LEVER' ? '<p>Les agents n\'ont encore envoyé aucune borne. La limite se dessinera toute seule à partir de la troisième.</p>' : Object.entries(village ? FAMILLES_VILLAGE : FAMILLES).map(([f, bien]) => {
         const ms = p.motifs.filter(m => m.famille === f);
@@ -187,6 +191,7 @@
           ms.map(m => `<p class="${m.bloquant ? 'rouge' : 'orange'}">${esc(m.texte)}<br><small>${esc(m.source)}</small></p>`).join('') || `<p class="doux">${bien}</p>`}</div></div>`;
       }).join('')}
       ${p.motifs.length ? '<button id="copier" class="btn">Copier le message pour l\'agent</button>' : ''}
+      ${village && p.controle !== 'A_LEVER' ? prepaHtml(d.prepa) : ''}
       ${p.controle === 'A_LEVER' ? '' : e.moi.role === 'chef' ? `<div class="bloc"><h3>Ta décision</h3>
         <p>${decision[p.validation]}${p.valide_le ? `, le ${heure(p.valide_le)} par ${esc(p.valide_par)}` : ''}</p>
         <label for="commentaire">Commentaire</label><textarea id="commentaire" rows="2">${esc(p.commentaire_chef)}</textarea>
@@ -203,6 +208,7 @@
       <h3>${village ? 'Le village' : 'Dossier'}</h3><dl class="infos">${infos.map(([t, x]) => `<div><dt>${t}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>`;
     fiche.scrollTop = 0;
     if (p.geojson) dessinerPlan(p, d, village);
+    if (village) brancherPrepa(p, d);
     $('#copier')?.addEventListener('click', () => copier(p, village));
     fiche.querySelectorAll('[data-d]').forEach(b => b.addEventListener('click', () => decider(p, b.dataset.d, village)));
   }
@@ -212,9 +218,8 @@
 
   // Plan façon AFOR : parcelle grise, trait noir, sommets blancs numérotés, voisins en italique
   function dessinerPlan(p, d, village) {
-    e.plan?.remove();
     const c = e.plan = L.map('plan', { zoomControl: false, attributionControl: false, scrollWheelZoom: false, zoomSnap: .25 });
-    fond(c);
+    fond(c); zonesSur(c, d.zones);
     for (const a of e.parcelles) if (a.uid !== p.uid && a.geojson) L.geoJSON(a.geojson, { interactive: false, style: { color: '#777', weight: 1, fill: false } }).addTo(c);
     for (const v of e.villages) if (v.uid !== p.uid && v.geojson) L.geoJSON(v.geojson, { interactive: false, style: { color: '#000', weight: 2, dashArray: '8 6', fill: false } }).addTo(c);
     const g = L.geoJSON(p.geojson, { interactive: false, style: { color: '#000', weight: 2, fillColor: '#262626', fillOpacity: .15 } }).addTo(c);
@@ -240,6 +245,80 @@
       const cote = Math.abs(q.x) > Math.abs(q.y);   // à gauche ou à droite : le nom part vers l'extérieur
       texte(pousse(lat, lon, (cote ? 6 : 24) + (village ? 16 : 0)), v.nom || 'sans nom', 'voisin', cote ? (q.x < 0 ? 'left' : 'right') : 'center');
     }
+  }
+
+  // ------------------------------------------------------------ préparation par satellite
+  const ZONE = { EAU: ['Eau', '#2166ac'], MER: ['Mer', '#2166ac'], ROUTE: ['Route', '#666'], FORET: ['Forêt classée', '#1b7837'], PROTEGE: ['Aire protégée', '#1b7837'], MINE: ['Permis minier', '#762a83'] };
+  const zonesSur = (c, zones) => { for (const z of zones || []) L.geoJSON(z.geojson, { interactive: false, style: { color: ZONE[z.type][1], weight: z.type === 'ROUTE' ? 1.5 : 2.5, fillOpacity: .18 } }).addTo(c); };
+  const legendeZones = zones => [...new Set((zones || []).map(z => ZONE[z.type][0]))].map(t => ` <span class="cle"><i style="background:${Object.values(ZONE).find(z => z[0] === t)[1]}"></i>${t}</span>`).join('');
+  const LANCER = 'https://github.com/monlouabah-blip/foncier_rural/actions/workflows/preparer.yml';
+
+  function prepaHtml(a) {
+    const chef = e.moi.role === 'chef' && !source.demo;
+    if (!a && !chef) return '';
+    const choix = chef ? `<details class="choix"${a ? '' : ' open'}><summary>${a ? 'Changer la position et recalculer' : 'Où est le village ?'}</summary>
+        <label for="p-nom">Cherche son nom, ou touche la carte</label><input id="p-nom" type="search" autocomplete="off" placeholder="Nom du village">
+        <ul id="p-trouves"></ul><div id="p-carte"></div>
+        <button id="p-demander" class="btn plein" disabled>Préparer ce village</button><p id="p-erreur" class="erreur" role="alert"></p></details>` : '';
+    if (!a) return `<div class="bloc"><h3>Préparer avant le terrain</h3><p>L'appli peut proposer une première limite, à partir du relief, des rivières et des villages autour.</p>${choix}</div>`;
+    const r = a.resume;
+    return `<div class="bloc"><h3>Préparation par satellite</h3>
+      ${a.etat === 'DEMANDEE' ? `<p>Calcul demandé le ${heure(a.demande_le)}. Il part tout seul, mais parfois tard.</p>${chef ? `<p>Pour aller plus vite, ouvre cette page puis touche « Run workflow » : <a href="${LANCER}" target="_blank" rel="noopener">lancer le calcul</a></p>` : ''}` : ''}
+      ${a.etat === 'ERREUR' ? '<p class="rouge">Le calcul a échoué. Demande-le encore une fois.</p>' : ''}
+      ${a.geojson ? `<p><b>Hypothèse, pas la vraie limite.</b> Seuls les villages peuvent la confirmer.</p>
+      <div id="plan-prepa" role="img" aria-label="Limite proposée et points à visiter"></div>
+      <p class="doux">Pointillé orange : limite proposée. Numéro : point à visiter.${legendeZones(a.zones)}</p>
+      <dl class="infos"><div><dt>Superficie proposée</dt><dd>${nb(a.superficie_ha, 0)} ha</dd></div><div><dt>Tour</dt><dd>${nb(a.perimetre_m / 1000, 1)} km</dd></div>
+        <div><dt>Limite le long de l'eau</dt><dd>${nb(r.part_eau, 0)} %</dd></div><div><dt>Occupation du sol</dt><dd>${Object.entries(r.occupation).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${nb(v, 0)} %`).join(', ')}</dd></div></dl>
+      <h3>Villages à inviter</h3><p>${r.voisins.map(v => `${esc(v.nom)} (${nb(v.longueur_m / 1000, 1)} km)`).join(', ') || 'Aucun village connu autour.'}</p>
+      ${r.bord_lointain_m ? `<p class="doux">Sur ${nb(r.bord_lointain_m / 1000, 1)} km, aucun village connu à moins de 8 km : demande sur place.</p>` : ''}
+      <details><summary>Points à visiter (${a.points.length})</summary><ol class="points">${a.points.map(q => `<li>${esc(q.libelle)}</li>`).join('')}</ol></details>
+      <button id="p-fichier" class="btn">Télécharger pour QGIS</button>` : ''}
+      ${choix}</div>`;
+  }
+
+  function brancherPrepa(p, d) {
+    const a = d.prepa;
+    if (a?.geojson) {
+      const c = e.prepa = L.map('plan-prepa', { zoomControl: false, attributionControl: false, scrollWheelZoom: false, zoomSnap: .25 });
+      fond(c); zonesSur(c, a.zones);
+      if (p.geojson) L.geoJSON(p.geojson, { interactive: false, style: { color: '#000', weight: 2, fill: false } }).addTo(c);
+      c.fitBounds(L.geoJSON(a.geojson, { interactive: false, style: { color: '#f38030', weight: 3.5, dashArray: '9 6', fillColor: '#f38030', fillOpacity: .08 } }).addTo(c).getBounds(), { padding: [16, 16] });
+      for (const q of a.points) L.marker([q.lat, q.lon], { interactive: false, icon: L.divIcon({ className: 'point', html: String(q.num), iconSize: [22, 22] }) }).addTo(c);
+      $('#p-fichier').addEventListener('click', () => {
+        const f = (geometry, properties) => ({ type: 'Feature', properties, geometry });
+        telecharger(JSON.stringify({ type: 'FeatureCollection', features: [f(a.geojson, { nom: p.nom, statut: 'HYPOTHESE, a confirmer avec les villages' }),
+          ...a.points.map(q => f({ type: 'Point', coordinates: [q.lon, q.lat] }, { num: q.num, libelle: q.libelle }))] }), 'application/geo+json', `preparation_${p.nom.replace(/[^\p{L}\p{N}]+/gu, '_')}.geojson`);
+      });
+    }
+    const boite = fiche.querySelector('.choix'); if (!boite) return;
+    let carte, repere, pos;
+    const placer = (lat, lon, zoom) => { pos = [lon, lat]; repere ? repere.setLatLng([lat, lon]) : repere = L.circleMarker([lat, lon], { radius: 9, color: '#000', weight: 2, fillColor: '#f38030', fillOpacity: 1 }).addTo(carte); if (zoom) carte.setView([lat, lon], zoom); $('#p-demander').disabled = false; };
+    const ouvrirCarte = () => {
+      if (carte || !boite.open) return;
+      carte = L.map('p-carte', { attributionControl: false }).setView([7.54, -5.55], 6); fond(carte);
+      if (a) placer(a.lat, a.lon, 12);
+      carte.on('click', ev => placer(ev.latlng.lat, ev.latlng.lng));
+      fiche.addEventListener('close', () => carte.remove(), { once: true });
+    };
+    boite.addEventListener('toggle', ouvrirCarte); ouvrirCarte();
+    let attente, trouves = [];
+    $('#p-nom').addEventListener('input', ev => {
+      clearTimeout(attente); const q = ev.target.value.trim();
+      attente = setTimeout(async () => {
+        if (q.length < 2) { $('#p-trouves').innerHTML = ''; return; }
+        let r; try { r = await source.localites(q); } catch { $('#p-erreur').textContent = 'Recherche impossible. Vérifie ta connexion.'; return; }
+        if (!$('#p-nom') || $('#p-nom').value.trim() !== q) return;
+        trouves = r; $('#p-erreur').textContent = '';
+        $('#p-trouves').innerHTML = r.map((l, i) => `<li><button type="button" data-i="${i}"><b>${esc(l.nom)}</b>${l.type === 'hamlet' ? ' (hameau)' : ''} <span class="doux">${esc([l.departement, l.region].filter(Boolean).join(', '))}</span></button></li>`).join('') || '<li class="doux">Pas trouvé. Touche sa place sur la carte.</li>';
+      }, 300);
+    });
+    $('#p-trouves').addEventListener('click', ev => { const b = ev.target.closest('[data-i]'); if (!b) return; const l = trouves[b.dataset.i]; placer(l.lat, l.lon, 13); $('#p-nom').value = l.nom; $('#p-trouves').innerHTML = ''; });
+    $('#p-demander').addEventListener('click', async ev => {
+      ev.target.disabled = true;
+      try { await source.preparer(p.uid, pos[0], pos[1]); fiche.close(); await ouvrir(p.uid); }
+      catch (x) { $('#p-erreur').textContent = x.message; ev.target.disabled = false; }
+    });
   }
 
   async function copier(p, village) {
@@ -293,9 +372,22 @@
     const cols = ['num_demande', 'demandeur', 'village', 'agent', 'superficie_ha', 'perimetre_m', 'controle', 'validation', 'commentaire_chef', 'valide_par', 'valide_le'];
     const cel = x => { let t = String(x ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };   // jamais lu comme une formule
     const lignes = [[...cols, 'motifs'], ...e.parcelles.map(p => [...cols.map(c => p[c]), p.motifs.map(m => m.texte).join(' | ')])];
+    telecharger('\ufeff' + lignes.map(l => l.map(cel).join(';')).join('\r\n'), 'text/csv;charset=utf-8', 'parcelles.csv');
+  });
+  function telecharger(contenu, type, nom) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(['\ufeff' + lignes.map(l => l.map(cel).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-    a.download = 'parcelles.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    a.href = URL.createObjectURL(new Blob([contenu], { type }));
+    a.download = nom; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  $('#form-couche').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const err = $('#erreur-couche'), f = $('#c-fichier').files[0], b = ev.target.querySelector('.btn'); err.textContent = '';
+    if (f.size > 8e6) { err.textContent = 'Fichier trop lourd (8 Mo au plus). Garde seulement ta zone de travail.'; return; }
+    let geo; try { geo = JSON.parse(await f.text()); } catch { err.textContent = "Ce fichier n'est pas un GeoJSON."; return; }
+    b.disabled = true;
+    try { const n = await source.couche({ p_type: $('#c-type').value, p_source: $('#c-source').value, p_geojson: geo }); ev.target.reset(); await charger(); dire(`Couche enregistrée : ${pluriel(n, 'zone')}.`); scrollTo(0, 0); }
+    catch (x) { err.textContent = x.message; }
+    b.disabled = false;
   });
 
   if (!source.demo) setInterval(() => { if (!document.hidden && e.moi && !fiche.open) charger(); }, 120000);

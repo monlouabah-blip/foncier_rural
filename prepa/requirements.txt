@@ -1,0 +1,7 @@
+numpy
+psycopg[binary]
+pyarrow
+pyproj
+rasterio
+scikit-image
+shapely

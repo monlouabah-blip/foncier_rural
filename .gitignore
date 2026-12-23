@@ -1,5 +1,5 @@
-node_modules/
+*.qgs~
 .env
 __pycache__/
-*.qgs~
+node_modules/
 pg_service.conf

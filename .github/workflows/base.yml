@@ -42,13 +42,7 @@ jobs:
       - name: Vérifier les secrets
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: |
-          test -n "$SUPABASE_DB_URL" || { echo "::error::Secret SUPABASE_DB_URL manquant"; exit 1; }
-          # Une adresse copiée depuis un téléphone peut contenir des retours à la ligne et perdre un tiret
-          SUPABASE_DB_URL=$(printf %s "$SUPABASE_DB_URL" | tr -d '[:space:]' | sed 's|@aws-1-eu-west1\.|@aws-1-eu-west-1.|')
-          echo "::add-mask::$SUPABASE_DB_URL"
-          echo "SUPABASE_DB_URL=$SUPABASE_DB_URL" >> "$GITHUB_ENV"
-          psql "$SUPABASE_DB_URL" -qAt -c "select 'Connexion à la base : ok'"
+        run: bash .github/adresse.sh
       - name: Tables, contrôles et droits
         run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 --single-transaction -f db/schema.sql
       - name: Mot de passe du compte QField

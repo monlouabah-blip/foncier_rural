@@ -27,3 +27,11 @@ jobs:
       - run: psql -v ON_ERROR_STOP=1 -c "drop extension if exists postgis_tiger_geocoder cascade" -c "drop extension if exists postgis_topology cascade" -c "drop extension if exists postgis cascade"
       - run: psql -q -v ON_ERROR_STOP=1 -f tests/faux_supabase.sql -f db/schema.sql -f db/demo.sql -f db/schema.sql
       - run: psql -q -v ON_ERROR_STOP=1 -f tests/test_base.sql
+  prepa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: prepa/requirements.txt }
+      - run: pip install -q -r prepa/requirements.txt
+      - run: python tests/test_calcul.py

@@ -4,6 +4,7 @@ begin;
 set local search_path = foncier, extensions;
 delete from parcelles where num_demande like 'DEMO-%';
 delete from villages where nom like 'Village DEMO%';
+delete from zones_sensibles where source = 'couche DEMO';
 
 create function pg_temp.pt(x double precision, y double precision) returns geometry language sql as
 $$ select st_transform(st_setsrid(st_makepoint(246000 + x, 763000 + y), 32630), 4326) $$;
@@ -110,6 +111,24 @@ begin
   perform pg_temp.voisin(u,1,2,'PARCELLE','Drissa DEMO','NORD'), pg_temp.voisin(u,2,4,'PISTE','Piste DEMO','EST','ABSENTE'),
           pg_temp.voisin(u,4,5,'PARCELLE','Moussa DEMO','SUD'), pg_temp.voisin(u,5,1,'PARCELLE','Seydou DEMO','OUEST');
 end $$;
+
+-- Cartes de conflits et préparation par satellite, inventées elles aussi
+insert into zones_sensibles (village_uid, type, nom, officielle, source, geom)
+select v.uid, q.type, q.nom, false, 'données DEMO', st_transform(st_setsrid(st_translate(st_geomfromtext(q.wkt), 246000, 763000), 32630), 4326) from villages v cross join (values
+  ('EAU', 'Rivière DEMO', 'MULTILINESTRING((-600 80,480 95,900 85,1200 180,1290 268,1400 200,1700 160,2500 190))'),
+  ('ROUTE', 'Route DEMO', 'MULTILINESTRING((60 -400,100 300,150 520,163 760,203 1010,213 1240,188 1460,193 1690,180 1900))')) q(type, nom, wkt)
+ where v.nom = 'Village DEMO';
+insert into zones_sensibles (type, nom, officielle, source, geom) values ('FORET', 'DEMO', true, 'couche DEMO',
+  st_multi(st_transform(st_setsrid(st_translate(st_geomfromtext('POLYGON((1760 1400,1760 1800,2200 1750,2150 1380,1760 1400))'), 246000, 763000), 32630), 4326)));
+insert into villages (region, departement, sous_prefecture, nom) values ('Région DEMO', 'Département DEMO', 'Sous-préfecture DEMO', 'Village DEMO 3');
+insert into preparations (village_uid, position, etat, demande_le, calcule_le, geom, resume)
+select uid, pg_temp.pt(900, -900), 'PRETE', '2026-12-20 08:00+00', '2026-12-20 08:20+00',
+  st_multi(st_transform(st_setsrid(st_translate(st_geomfromtext('POLYGON((60 90,480 95,900 85,1200 180,1290 268,1400 200,1700 160,1980 -300,1890 -900,2010 -1500,1500 -1960,900 -1850,300 -2010,-200 -1500,-90 -800,60 -300,60 90))'), 246000, 763000), 32630), 4326)),
+  '{"voisins":[{"nom":"Village DEMO","longueur_m":1900},{"nom":"Village Est DEMO","longueur_m":1800},{"nom":"Village Sud DEMO","longueur_m":2700},{"nom":"Village Ouest DEMO","longueur_m":1700}],"occupation":{"Cultures":46,"Arbres":38,"Herbe":13,"Bâti":3},"part_eau":23}'
+  from villages where nom = 'Village DEMO 3';
+insert into points_visite (village_uid, num, libelle, geom) select uid, n, l, pg_temp.pt(x, y) from villages cross join (values
+  (1,'Rencontre avec Village DEMO et Village Ouest DEMO',60,90),(2,'Limite avec Village DEMO',900,85),(3,'Rencontre avec Village DEMO et Village Est DEMO',1700,160),
+  (4,'Rencontre avec Village Est DEMO et Village Sud DEMO',2010,-1500),(5,'Rencontre avec Village Sud DEMO et Village Ouest DEMO',-200,-1500)) q(n,l,x,y) where nom = 'Village DEMO 3';
 
 update parcelles set superficie_declaree_ha = round((st_area(geom::geography) / 10000)::numeric, 1)
  where superficie_declaree_ha is null and num_demande like 'DEMO-%';

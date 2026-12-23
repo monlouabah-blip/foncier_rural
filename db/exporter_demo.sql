@@ -7,5 +7,7 @@ select 'window.DEMO = ' || json_build_object(
   'sommets', (select json_agg(s order by num) from sommets_carte s),
   'bornes', (select json_agg(b order by num) from bornes_carte b),
   'troncons', (select json_agg(t order by sommet_debut) from troncons_village t),
+  'preparations', (select json_agg(a) from preparations_carte a),
+  'zones', (select json_agg(z) from zones_carte z),
   'voisins', (select json_agg(x order by x.sommet_debut) from (select v.*, l.libelle, l.signature_requise from voisins v join ref_limites l on l.code = v.nature) x)
 ) || ';';

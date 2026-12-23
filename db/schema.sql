@@ -57,6 +57,9 @@ create table if not exists foncier.regles_controle (
 );
 alter table foncier.regles_controle add column if not exists distance_bornes_village_m double precision not null default 500; -- [NOR] B.1
 alter table foncier.regles_controle add column if not exists precision_village_cm double precision not null default 100;     -- [DTV] art. 16 : précision métrique
+alter table foncier.regles_controle add column if not exists recul_route_m double precision not null default 12.5; -- [NOR] B.2, de chaque côté de l'axe
+alter table foncier.regles_controle add column if not exists recul_eau_m double precision not null default 25;     -- [NOR] B.2, eaux navigables, lagunes, lacs, étangs
+alter table foncier.regles_controle add column if not exists recul_mer_m double precision not null default 100;    -- [NOR] B.2
 insert into foncier.regles_controle (id) values (1) on conflict do nothing;
 
 -- ---------- Données de terrain ----------
@@ -252,6 +255,56 @@ create or replace function foncier.mon_agent() returns text
 language sql stable security definer set search_path = foncier as
 $$ select agent from profils where user_id = auth.uid() and actif $$;
 
+-- ---------- Préparation par satellite et conflits de terre ----------
+-- Remplies par le robot « Préparer les villages » (dossier prepa/) avec des données ouvertes, sauf les couches officielles chargées par le chef.
+create table if not exists foncier.localites (          -- villages et hameaux d'OpenStreetMap
+  id text primary key, nom text not null, type text not null, departement text, region text,
+  geom geometry(Point, 4326) not null
+);
+create index if not exists localites_geom_idx on foncier.localites using gist (geom);
+
+create table if not exists foncier.preparations (       -- limite PROPOSÉE : une hypothèse de travail, jamais la limite du village
+  village_uid uuid primary key references foncier.villages(uid) on delete cascade,
+  position geometry(Point, 4326) not null,
+  etat text not null default 'DEMANDEE' check (etat in ('DEMANDEE','PRETE','ERREUR')),
+  demande_le timestamptz not null default now(), calcule_le timestamptz,
+  geom geometry(MultiPolygon, 4326),
+  resume jsonb                                          -- voisins, occupation du sol, part de la limite le long de l'eau
+);
+create table if not exists foncier.points_visite (      -- où aller en premier pour vérifier l'hypothèse avec les villages
+  uid uuid primary key default gen_random_uuid(),
+  village_uid uuid not null references foncier.villages(uid) on delete cascade,
+  num int not null, libelle text not null, geom geometry(Point, 4326) not null
+);
+create index if not exists points_visite_idx on foncier.points_visite (village_uid, num);
+
+create table if not exists foncier.zones_sensibles (
+  uid uuid primary key default gen_random_uuid(),
+  village_uid uuid references foncier.villages(uid) on delete cascade,   -- vide pour une couche officielle : elle vaut partout
+  type text not null check (type in ('EAU','MER','ROUTE','PROTEGE','FORET','MINE')),
+  nom text, officielle boolean not null default false, source text not null,
+  geom geometry(Geometry, 4326) not null
+);
+create index if not exists zones_geom_idx on foncier.zones_sensibles using gist (geom);
+create index if not exists zones_village_idx on foncier.zones_sensibles (village_uid);
+
+-- Ce qui touche une limite, avec le recul demandé par l'annexe 3 du MOI, et la surface concernée
+create or replace function foncier.conflits(g geometry, types text[])
+returns table (type text, nom text, officielle boolean, recul double precision, m2 double precision, source text)
+language sql stable set search_path = foncier, extensions as $$
+  with z as (
+    select z.type, z.nom, z.officielle, d.recul, min(z.source) as source, st_collect(st_intersection(z.geom, st_expand(g, 0.002))) as geom
+      from zones_sensibles z cross join regles_controle r
+      cross join lateral (select case z.type when 'EAU' then r.recul_eau_m when 'MER' then r.recul_mer_m when 'ROUTE' then r.recul_route_m else 0 end) d(recul)
+     where z.type = any(types) and z.geom && st_expand(g, 0.002)
+     group by z.type, z.nom, z.officielle, d.recul)
+  select z.type, z.nom, z.officielle, z.recul, a.m2, z.source from z cross join lateral (
+    select st_area(st_intersection(g, case when z.recul > 0 then st_buffer(z.geom::geography, z.recul)::geometry
+                                           else st_unaryunion(st_collectionextract(z.geom, 3)) end)::geography)) a(m2)
+   where a.m2 > 1 order by z.officielle desc, a.m2 desc
+$$;
+revoke execute on function foncier.conflits(geometry, text[]) from public;
+
 -- ---------- Les contrôles ----------
 -- Une ligne par problème. bloquant = motif de rejet ou règle de l'AFOR ; sinon simple point à vérifier.
 create or replace function foncier.motifs_parcelle(p_uid uuid)
@@ -320,6 +373,25 @@ begin
       end if;
     end loop;
   end if;
+  -- === Conflits === : eau, routes, forêts, permis. Les cartes ouvertes sont approximatives : point à vérifier, jamais bloquant
+  famille := 'Conflits';
+  if p.geom is not null and st_isvalid(p.geom) then
+    for x in select * from conflits(p.geom, array['EAU','MER','ROUTE','PROTEGE','FORET','MINE']) loop
+      t := case when x.m2 >= 100 then replace(round((x.m2 / 10000)::numeric, 2)::text, '.', ',') || ' ha' else round(x.m2::numeric) || ' m²' end;
+      bloquant := x.officielle and x.type in ('FORET','PROTEGE');
+      texte := case x.type
+        when 'EAU' then t || ' à moins de ' || replace(x.recul::text, '.', ',') || ' m de l''eau' || coalesce(' (' || x.nom || ')', '')
+        when 'MER' then t || ' à moins de ' || replace(x.recul::text, '.', ',') || ' m de la mer'
+        when 'ROUTE' then t || ' à moins de ' || replace(x.recul::text, '.', ',') || ' m de l''axe d''une route' || coalesce(' (' || x.nom || ')', '')
+        when 'FORET' then t || ' dans la forêt classée' || coalesce(' ' || x.nom, '')
+        when 'PROTEGE' then t || ' dans l''aire protégée' || coalesce(' ' || x.nom, '')
+        else t || ' dans le permis minier' || coalesce(' ' || x.nom, '') end;
+      source := case when x.type in ('EAU','MER','ROUTE') then 'MOI 3.1, annexe 3, B.2' when x.type = 'MINE' then 'Contrôle interne' else 'Loi 98-750, art. 2' end
+                || '. Carte : ' || x.source;
+      return next;
+    end loop;
+  end if;
+  famille := 'Limites'; bloquant := true;
   select string_agg(distinct 'S' || b.num, ', ') into t from sommets a join sommets b
     on a.parcelle_uid = b.parcelle_uid and a.num < b.num and st_dwithin(a.geom, b.geom, 1e-8) where a.parcelle_uid = p.uid;
   if t is not null then texte := 'Sommet en double : ' || t; source := 'SCCARTO C19'; return next; end if;
@@ -443,6 +515,20 @@ begin
       end if;
     end loop;
   end if;
+  -- === Conflits === (à vérifier sur place, jamais bloquant pour un village)
+  if v.geom is not null and st_isvalid(v.geom) then
+    famille := 'Conflits'; bloquant := false;
+    for x in select * from conflits(v.geom, array['PROTEGE','FORET','MINE']) loop
+      texte := replace(round((x.m2 / 10000)::numeric, 2)::text, '.', ',') || ' ha '
+        || case x.type when 'FORET' then 'dans la forêt classée' when 'PROTEGE' then 'dans l''aire protégée' else 'dans le permis minier' end || coalesce(' ' || x.nom, '');
+      source := case when x.type = 'MINE' then 'Contrôle interne' else 'Loi 98-750, art. 2' end || '. Carte : ' || x.source; return next;
+    end loop;
+    select string_agg(q.nom, ', ' order by q.nom) into t from (
+      select distinct l.nom from localites l where l.type = 'village' and st_contains(v.geom, l.geom) and lower(trim(l.nom)) <> lower(trim(v.nom))
+        and not exists (select 1 from preparations a where a.village_uid = v.uid and st_dwithin(a.position::geography, l.geom::geography, 500)) limit 8) q;
+    if t is not null then texte := 'Autre village à l''intérieur de la limite : ' || t; source := 'Contrôle interne. Carte : OpenStreetMap'; return next; end if;
+    famille := 'Limites'; bloquant := true;
+  end if;
   if v.limite_source = 'FICHIER' and n = 0 then
     bloquant := false; texte := 'Limite chargée depuis un fichier : bornes et voisins non contrôlés'; source := 'Contrôle interne'; return next;
     return;
@@ -518,7 +604,7 @@ create view foncier.controle_parcelles with (security_invoker = true) as
 select p.uid, p.num_demande, p.demandeur, p.num_piece, p.type_cf, p.mode_acces, p.date_cession, p.superficie_declaree_ha,
        p.date_constat, p.projet, p.ota, p.point_rattachement, p.agent, p.remarques, p.recu_le,
        p.validation, p.commentaire_chef, p.valide_par, p.valide_le,
-       v.nom as village, v.sous_prefecture, v.departement, v.region,
+       v.uid as village_uid, v.nom as village, v.sous_prefecture, v.departement, v.region,
        round((st_area(p.geom::geography) / 10000)::numeric, 4) as superficie_ha,
        round(st_perimeter(p.geom::geography)::numeric, 2) as perimetre_m,
        st_asgeojson(p.geom, 8)::json as geojson,
@@ -558,6 +644,30 @@ create view foncier.bornes_carte with (security_invoker = true) as
 select s.uid, s.village_uid, s.num, s.type_sommet, s.type_leve, s.precision_cm, s.agent, s.leve_le,
        (nullif(s.photo, '') is not null) as photo_presente, st_x(s.geom) as lon, st_y(s.geom) as lat, s.gps_lon, s.gps_lat
   from foncier.sommets_village s;
+
+drop view if exists foncier.preparations_carte;
+create view foncier.preparations_carte with (security_invoker = true) as
+select a.village_uid, a.etat, a.demande_le, a.calcule_le, st_x(a.position) as lon, st_y(a.position) as lat, a.resume,
+       st_asgeojson(a.geom, 6)::json as geojson,
+       round((st_area(a.geom::geography) / 10000)::numeric) as superficie_ha, round(st_perimeter(a.geom::geography)::numeric) as perimetre_m,
+       (select coalesce(json_agg(json_build_object('num', q.num, 'libelle', q.libelle, 'lon', st_x(q.geom), 'lat', st_y(q.geom)) order by q.num), '[]')
+          from foncier.points_visite q where q.village_uid = a.village_uid) as points
+  from foncier.preparations a;
+drop function if exists foncier.zones_autour(uuid);
+drop view if exists foncier.zones_carte;
+create view foncier.zones_carte with (security_invoker = true) as
+select z.uid, z.village_uid, z.type, z.nom, z.officielle, z.source, st_asgeojson(st_simplifypreservetopology(z.geom, 0.00003), 5)::json as geojson from foncier.zones_sensibles z;
+-- Les zones utiles à une fiche : celles du village, et les couches officielles proches de lui (pas tout le pays)
+create function foncier.zones_autour(p_village uuid) returns setof foncier.zones_carte
+language sql stable set search_path = foncier, extensions as $$
+  with b as (select st_expand(st_extent(g)::geometry, 0.03) as cadre from (
+               select geom as g from villages where uid = p_village union all select coalesce(geom, position) from preparations where village_uid = p_village
+               union all select geom from parcelles where village_uid = p_village) q)
+  select c.* from zones_carte c join zones_sensibles z on z.uid = c.uid
+   where z.village_uid = p_village or z.officielle and z.geom && (select st_setsrid(cadre, 4326) from b)
+$$;
+revoke execute on function foncier.zones_autour(uuid) from public, anon;
+grant execute on function foncier.zones_autour(uuid) to authenticated;
 
 -- ---------- La décision du chef reste fiable ----------
 create or replace function foncier.proteger_decision()
@@ -691,6 +801,58 @@ drop trigger if exists trg_noter_decision on foncier.villages;
 create trigger trg_noter_decision after update on foncier.villages for each row
   when (old.validation is distinct from new.validation) execute function foncier.noter_decision_village();
 
+-- Chercher un village par son nom, sans se soucier des accents ni des tirets
+create or replace function foncier.simplifier(t text) returns text language sql immutable as
+$$ select regexp_replace(translate(lower(trim(t)), 'àâäáãéèêëíìîïóòôöõúùûüçñ’', 'aaaaaeeeeiiiiooooouuuucn'''), '[^a-z0-9]+', ' ', 'g') $$;
+create or replace function foncier.chercher_localite(p_nom text)
+returns table (id text, nom text, type text, departement text, region text, lon double precision, lat double precision)
+language sql stable set search_path = foncier, extensions as $$
+  select l.id, l.nom, l.type, l.departement, l.region, st_x(l.geom), st_y(l.geom) from localites l
+   where length(trim(p_nom)) >= 2 and position(simplifier(p_nom) in simplifier(l.nom)) > 0
+   order by position(simplifier(p_nom) in simplifier(l.nom)), length(l.nom), l.type = 'hamlet', l.nom limit 15
+$$;
+revoke execute on function foncier.chercher_localite(text) from public, anon;
+grant execute on function foncier.chercher_localite(text) to authenticated;
+
+create or replace function foncier.demander_preparation(p_village uuid, p_lon double precision, p_lat double precision)
+returns void language plpgsql security definer set search_path = foncier, extensions as $$
+begin
+  if not est_chef() then raise exception 'Seul le chef peut le demander'; end if;
+  if p_lon is null or p_lat is null or not (p_lon between -8.7 and -2.4 and p_lat between 4.2 and 10.8) then raise exception 'Cette position est hors de Côte d''Ivoire'; end if;
+  insert into preparations (village_uid, position) values (p_village, st_setsrid(st_makepoint(p_lon, p_lat), 4326))
+  on conflict (village_uid) do update set position = excluded.position, etat = 'DEMANDEE', demande_le = now();
+end $$;
+revoke execute on function foncier.demander_preparation(uuid, double precision, double precision) from public, anon;
+grant execute on function foncier.demander_preparation(uuid, double precision, double precision) to authenticated;
+
+-- Le chef charge une couche officielle (GeoJSON en WGS 84). Elle remplace la précédente du même type.
+create or replace function foncier.enregistrer_zones(p_type text, p_source text, p_geojson json)
+returns int language plpgsql security definer set search_path = foncier, extensions as $$
+declare n int;
+begin
+  if not est_chef() then raise exception 'Seul le chef peut charger une couche'; end if;
+  if p_type is null or p_type not in ('FORET','PROTEGE','MINE') then raise exception 'Type de couche inconnu'; end if;
+  if nullif(trim(p_source), '') is null then raise exception 'Écris qui a donné ce fichier'; end if;
+  if p_geojson->>'type' is distinct from 'FeatureCollection' then raise exception 'Le fichier doit être une couche GeoJSON'; end if;
+  create temp table lues on commit drop as
+    select (select e.value from json_each_text(f->'properties') e where lower(e.key) in ('nom','name','libelle','nom_foret','designation','titulaire','code') and nullif(trim(e.value), '') is not null
+             order by array_position(array['nom','name','libelle','nom_foret','designation','titulaire','code'], lower(e.key)) limit 1) as nom,
+           st_multi(st_collectionextract(st_makevalid(st_force2d(st_setsrid(st_geomfromgeojson((f->'geometry')::text), 4326))), 3)) as geom
+      from json_array_elements(p_geojson->'features') f where f->>'geometry' is not null;
+  delete from lues where geom is null or st_isempty(geom);
+  select count(*) into n from lues;
+  if n = 0 then raise exception 'Le fichier ne contient aucune zone (polygone)'; end if;
+  if exists (select 1 from lues where not geom && st_makeenvelope(-8.7, 4.2, -2.4, 10.8, 4326)) then
+    raise exception 'Une zone est hors de Côte d''Ivoire : exporte le fichier en WGS 84 (EPSG:4326)';
+  end if;
+  delete from zones_sensibles where officielle and type = p_type;
+  insert into zones_sensibles (type, nom, officielle, source, geom) select p_type, l.nom, true, trim(p_source), l.geom from lues l;
+  drop table lues;
+  return n;
+end $$;
+revoke execute on function foncier.enregistrer_zones(text, text, json) from public, anon;
+grant execute on function foncier.enregistrer_zones(text, text, json) to authenticated;
+
 -- ---------- Droits ----------
 do $$
 begin
@@ -701,7 +863,8 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['ref_limites','regles_controle','villages','parcelles','sommets','voisins','sommets_village','troncons_village','profils','journal_decisions'] loop
+  foreach t in array array['ref_limites','regles_controle','villages','parcelles','sommets','voisins','sommets_village','troncons_village','profils','journal_decisions',
+    'localites','preparations','points_visite','zones_sensibles'] loop
     execute format('alter table foncier.%I enable row level security', t);
     execute format('revoke all on foncier.%I from anon, authenticated', t);
     execute format('grant select on foncier.%I to authenticated', t);
@@ -713,6 +876,10 @@ create policy lecture on foncier.regles_controle for select to authenticated usi
 create policy lecture on foncier.villages for select to authenticated using (est_chef() or mon_agent() is not null);
 create policy lecture on foncier.sommets_village for select to authenticated using (est_chef() or mon_agent() is not null);
 create policy lecture on foncier.troncons_village for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.localites for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.preparations for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.points_visite for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.zones_sensibles for select to authenticated using (est_chef() or mon_agent() is not null);
 create policy lecture on foncier.parcelles for select to authenticated using (est_chef() or agent = mon_agent());
 create policy lecture on foncier.sommets for select to authenticated
   using (exists (select 1 from foncier.parcelles p where p.uid = parcelle_uid));
@@ -734,14 +901,16 @@ grant update on foncier.regles_controle to authenticated;
 drop policy if exists reglage on foncier.regles_controle;
 create policy reglage on foncier.regles_controle for update to authenticated using (est_chef()) with check (est_chef());
 
-revoke all on foncier.controle_parcelles, foncier.sommets_carte, foncier.controle_villages, foncier.bornes_carte from anon, authenticated;
-grant select on foncier.controle_parcelles, foncier.sommets_carte, foncier.controle_villages, foncier.bornes_carte to authenticated;
+revoke all on foncier.controle_parcelles, foncier.sommets_carte, foncier.controle_villages, foncier.bornes_carte,
+  foncier.preparations_carte, foncier.zones_carte from anon, authenticated;
+grant select on foncier.controle_parcelles, foncier.sommets_carte, foncier.controle_villages, foncier.bornes_carte,
+  foncier.preparations_carte, foncier.zones_carte to authenticated;
 
 -- QField : saisir et corriger, jamais décider ni supprimer une parcelle
 alter role qfield_cadastre set search_path = foncier, extensions;   -- sinon QGIS ne trouve pas PostGIS
 grant usage on schema foncier, extensions to qfield_cadastre;
 grant select on foncier.ref_limites, foncier.villages, foncier.parcelles, foncier.sommets, foncier.voisins,
-  foncier.sommets_village, foncier.troncons_village to qfield_cadastre;
+  foncier.sommets_village, foncier.troncons_village, foncier.preparations, foncier.points_visite, foncier.zones_sensibles to qfield_cadastre;
 grant insert on foncier.parcelles to qfield_cadastre;  -- les champs de décision sont remis à zéro par trg_proteger_decision
 grant update (num_demande, village_uid, demandeur, num_piece, type_cf, mode_acces, date_cession, cession_avec_cf,
   superficie_declaree_ha, litige, litige_detail, date_constat, projet, ota, point_rattachement, agent, remarques)
@@ -750,7 +919,8 @@ grant insert, update, delete on foncier.sommets, foncier.voisins, foncier.sommet
 do $$
 declare t text;
 begin
-  foreach t in array array['ref_limites','villages','parcelles','sommets','voisins','sommets_village','troncons_village'] loop
+  foreach t in array array['ref_limites','villages','parcelles','sommets','voisins','sommets_village','troncons_village',
+    'preparations','points_visite','zones_sensibles'] loop
     execute format('drop policy if exists terrain on foncier.%I', t);
     execute format('create policy terrain on foncier.%I to qfield_cadastre using (true) with check (true)', t);
   end loop;

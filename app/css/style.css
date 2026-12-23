@@ -110,3 +110,13 @@ th { font-size: 14px; color: var(--doux); }
 .legende .provisoire { border-top-color: var(--orange); }
 .etat.A_LEVER { background: var(--surface); color: var(--encre); border: 1px solid var(--trait); }
 #v-villages #form-village { margin-top: 20px; }
+
+/* Préparation par satellite */
+#plan-prepa, #p-carte { height: 300px; border: 1px solid var(--trait); background: #fff; margin: 10px 0 4px; z-index: 0; }
+.point { background: #fff; border: 2px solid #000; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
+.cle { white-space: nowrap; margin-inline-start: 6px; } .cle i { display: inline-block; width: 14px; height: 4px; margin-inline-end: 4px; vertical-align: 4px; }
+summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; color: var(--vert-fonce); cursor: pointer; text-decoration: underline; }
+.points { margin: 0; padding-inline-start: 28px; }
+#p-trouves button { width: 100%; min-height: 44px; text-align: start; background: var(--fond); border: 1px solid var(--trait); border-top: 0; padding: 8px 10px; }
+#form-couche { display: grid; gap: 8px; }
+.bloc a { color: var(--vert-fonce); font-weight: 700; }

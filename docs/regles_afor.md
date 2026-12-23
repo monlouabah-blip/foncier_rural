@@ -47,3 +47,12 @@ L'appli ne suit pas la suite de la procédure : un mois de publicité, approbati
 **Contrôles internes, qui ne viennent PAS de l'AFOR** (réglables dans `regles_controle`) : agent à moins de 20 m du sommet, photo de chaque borne, vitesse de levé de 8 km/h au plus, écart de superficie de 5 % au plus. Le seuil de 1 m² pour le chevauchement et celui de 10 m pour dire que deux parcelles sont mitoyennes sont aussi des choix de l'appli.
 
 **À faire valider par un géomètre-expert agréé ou l'AFOR** avant tout usage réel.
+
+## Conflits de terre
+| Contrôle | Texte | Effet |
+|---|---|---|
+| Parcelle à moins de 12,5 m de l'axe d'une route | MOI 3.1, annexe 3, B.2 | À vérifier |
+| Parcelle à moins de 25 m de l'eau, 100 m de la mer | MOI 3.1, annexe 3, B.2 | À vérifier |
+| Parcelle dans une forêt classée ou une aire protégée | Loi 98-750, art. 2 | Bloquant si la couche est officielle |
+| Parcelle ou village dans un permis minier | Contrôle interne | À vérifier |
+| Autre village à l'intérieur de la limite d'un village | Contrôle interne | À vérifier |

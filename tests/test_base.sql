@@ -11,14 +11,14 @@ create function pg_temp.u(num text) returns uuid language sql as $$ select uid f
 do $$ begin
   assert pg_temp.nb('DEMO-0001') = 0, 'DEMO-0001 devrait être bonne';
   assert pg_temp.nb('DEMO-0002') = 0, 'DEMO-0002 devrait être bonne';
-  assert pg_temp.nb('DEMO-0003') = 3 and pg_temp.a('DEMO-0003','3 borne(s)') and pg_temp.a('DEMO-0003','changement de voisin : S5') and pg_temp.a('DEMO-0003','S4 (310 cm)'), '0003';
+  assert pg_temp.nb('DEMO-0003') = 4 and pg_temp.a('DEMO-0003','m de l''eau (Rivière DEMO)') and pg_temp.a('DEMO-0003','3 borne(s)') and pg_temp.a('DEMO-0003','changement de voisin : S5') and pg_temp.a('DEMO-0003','S4 (310 cm)'), '0003';
   assert pg_temp.nb('DEMO-0004') = 1 and pg_temp.a('DEMO-0004','Borne sans photo : S3'), '0004';
   assert pg_temp.nb('DEMO-0005') = 2 and pg_temp.a('DEMO-0005','Chevauche la parcelle DEMO-0006') and pg_temp.a('DEMO-0005','mal raccordée avec la parcelle DEMO-0008'), '0005';
   assert pg_temp.nb('DEMO-0006') = 1 and pg_temp.a('DEMO-0006','Chevauche la parcelle DEMO-0005'), '0006';
-  assert pg_temp.nb('DEMO-0007') = 1 and pg_temp.a('DEMO-0007','n''a pas signé'), '0007';
+  assert pg_temp.nb('DEMO-0007') = 2 and pg_temp.a('DEMO-0007','12,5 m de l''axe d''une route (Route DEMO)') and pg_temp.a('DEMO-0007','n''a pas signé'), '0007';
   assert pg_temp.nb('DEMO-0008') = 1 and pg_temp.a('DEMO-0008','mal raccordée'), '0008';
   assert pg_temp.nb('DEMO-0009') = 2 and pg_temp.a('DEMO-0009','14/10/2019') and pg_temp.a('DEMO-0009','pièce d''identité'), '0009';
-  assert pg_temp.nb('DEMO-0010') = 4 and pg_temp.a('DEMO-0010','hors du territoire') and pg_temp.a('DEMO-0010','piste') and pg_temp.a('DEMO-0010','loin') and pg_temp.a('DEMO-0010','trop rapide'), '0010';
+  assert pg_temp.nb('DEMO-0010') = 5 and pg_temp.a('DEMO-0010','dans la forêt classée DEMO') and pg_temp.a('DEMO-0010','hors du territoire') and pg_temp.a('DEMO-0010','piste') and pg_temp.a('DEMO-0010','loin') and pg_temp.a('DEMO-0010','trop rapide'), '0010';
 end $$;
 
 -- 2. Les autres contrôles, un par un, sur une bonne parcelle
@@ -126,7 +126,7 @@ create function pg_temp.v(village text, morceau text) returns boolean language s
 $$ select exists (select 1 from motifs_village((select uid from villages where nom = village)) f where f.texte like '%' || morceau || '%') $$;
 do $$ declare u uuid := (select uid from villages where nom = 'Village DEMO'); w uuid := (select uid from villages where nom = 'Village DEMO 2'); begin
   assert (select count(*) from motifs_village(u)) = 0, 'Village DEMO devrait être bon';
-  assert (select count(*) from motifs_village(w)) = 4 and pg_temp.v('Village DEMO 2', 'B7 à B8 (711 m)') and pg_temp.v('Village DEMO 2', 'Désaccord avec Village Nord DEMO (B5 à B7)')
+  assert (select count(*) from motifs_village(w)) = 5 and pg_temp.v('Village DEMO 2', 'dans la forêt classée DEMO') and pg_temp.v('Village DEMO 2', 'B7 à B8 (711 m)') and pg_temp.v('Village DEMO 2', 'Désaccord avec Village Nord DEMO (B5 à B7)')
      and pg_temp.v('Village DEMO 2', 'PV de constat non signé (B5 à B7)') and pg_temp.v('Village DEMO 2', 'Borne sans photo : B6'),
      (select string_agg(texte, ' / ') from motifs_village(w));
   assert (select controle from controle_villages where uid = u) = 'OK' and (select controle from controle_villages where uid = w) = 'A_CORRIGER', 'état des villages';
@@ -157,7 +157,7 @@ set local role authenticated; set local request.jwt.claim.sub = 'aaaaaaaa-0000-0
 do $$ begin assert (select count(*) from sommets_village) + (select count(*) from troncons_village) + (select count(*) from controle_villages) = 0, 'compte non relié : village'; end $$;
 set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000002';
 do $$ begin
-  assert (select count(*) from controle_villages) = 2, 'agent : villages';
+  assert (select count(*) from controle_villages) = 3 and (select count(*) from preparations_carte) = 1, 'agent : villages';
   update villages set validation = 'VALIDEE', commentaire_chef = 'x'; assert not found, 'un agent valide un village';
   begin update villages set geom = null; raise exception 'KO geom'; exception when insufficient_privilege then null; end;
   begin insert into sommets_village (village_uid, num, type_sommet, agent, geom) select uid, 99, 'BL', 'x', geom from sommets_village; raise exception 'KO ajout'; exception when insufficient_privilege then null; end;
@@ -193,6 +193,54 @@ do $$ declare carre text := '[[[-5.4,6.8],[-5.4,6.9],[-5.3,6.9],[-5.3,6.8],[-5.4
   begin update profils set role = 'agent' where user_id = auth.uid(); raise exception 'KO dernier chef'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
   update profils set nom = 'Agent Un', agent = 'agent1' where email = 'inconnu@test'; assert found, 'le chef gère son équipe';
   begin delete from profils; raise exception 'KO'; exception when insufficient_privilege then null; end;
+end $$;
+
+-- 7. Conflits et préparation par satellite
+set local role postgres; set local request.jwt.claim.sub = '';
+insert into localites values ('t1','Gonaté-Kro','village','D','R', st_centroid((select geom from villages where nom = 'Village DEMO 2'))), ('t2','Gonaté campement','hamlet','D','R', st_setsrid(st_makepoint(-5.3, 6.9), 4326));
+do $$ begin
+  assert pg_temp.v('Village DEMO 2', 'Autre village à l''intérieur de la limite : Gonaté-Kro'), 'village à l''intérieur';
+  assert (select bool_and(bloquant = (texte like '%forêt%')) from motifs_parcelle(pg_temp.u('DEMO-0010')) where famille = 'Conflits'), 'forêt officielle : bloquant';
+  assert not exists (select 1 from motifs_parcelle(pg_temp.u('DEMO-0003')) where famille = 'Conflits' and bloquant), 'carte ouverte : jamais bloquant';
+  update zones_sensibles set officielle = false where type = 'FORET';
+  assert not exists (select 1 from motifs_parcelle(pg_temp.u('DEMO-0010')) where famille = 'Conflits' and bloquant), 'forêt de carte ouverte : non bloquant';
+  update zones_sensibles set officielle = true where type = 'FORET';
+end $$;
+set local role authenticated; set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000002';
+do $$ begin
+  assert (select count(*) from chercher_localite('GONATE kro')) = 1 and (select nom from chercher_localite('gonate') limit 1) = 'Gonaté-Kro' and (select count(*) from chercher_localite('%')) = 0, 'recherche';
+  begin perform demander_preparation((select uid from villages where nom = 'Village DEMO'), -5.3, 6.9); raise exception 'KO demande'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  begin perform enregistrer_zones('FORET', 'x', '{"type":"FeatureCollection","features":[]}'); raise exception 'KO couche'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  begin delete from zones_sensibles; raise exception 'KO zones'; exception when insufficient_privilege then null; end;
+  begin update preparations set etat = 'PRETE'; raise exception 'KO préparation'; exception when insufficient_privilege then null; end;
+  begin perform conflits(null, null); raise exception 'KO conflits'; exception when insufficient_privilege then null; end;
+end $$;
+set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000004';
+do $$ begin assert (select count(*) from zones_carte) + (select count(*) from preparations_carte) + (select count(*) from localites) + (select count(*) from points_visite) = 0, 'compte désactivé : cartes'; end $$;
+set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+do $$ declare u uuid := (select uid from villages where nom = 'Village DEMO'); begin
+  perform demander_preparation(u, -5.3, 6.9); perform demander_preparation(u, -5.31, 6.9);
+  assert (select etat = 'DEMANDEE' and lon = -5.31 from preparations_carte where village_uid = u), 'demande';
+  begin perform demander_preparation(u, 2.3, 48.8); raise exception 'KO hors pays'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  begin perform enregistrer_zones('EAU', 'x', '{"type":"FeatureCollection","features":[]}'); raise exception 'KO type'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  begin perform enregistrer_zones('MINE', 'x', '{"type":"FeatureCollection","features":[{"type":"Feature","properties":null,"geometry":null}]}'); raise exception 'KO vide'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  begin perform enregistrer_zones('MINE', 'x', '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[2,48],[2,49],[3,49],[2,48]]]}}]}'); raise exception 'KO France'; exception when raise_exception then if sqlerrm like 'KO%' then raise; end if; end;
+  assert enregistrer_zones('MINE', 'Cadastre minier', '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"Code":"PE 1","NOM":"Permis Test"},"geometry":{"type":"Polygon","coordinates":[[[-5.4,6.8],[-5.4,7],[-5.2,7],[-5.2,6.8],[-5.4,6.8]]]}}]}') = 1, 'couche';
+  assert enregistrer_zones('MINE', 'Cadastre minier', '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"Code":"PE 1","NOM":"Permis Test"},"geometry":{"type":"Polygon","coordinates":[[[-5.4,6.8],[-5.4,7],[-5.2,7],[-5.2,6.8],[-5.4,6.8]]]}}]}') = 1, 'couche rechargée';
+  assert (select count(*) from zones_carte where type = 'MINE') = 1 and (select count(*) from zones_carte where type = 'FORET') = 1, 'remplacement';
+  assert (select count(*) from zones_autour(u)) = 4 and (select count(*) from zones_autour((select uid from villages where nom = 'Village DEMO 3')) where not officielle) = 0, 'zones autour';
+  assert pg_temp.a('DEMO-0001', 'dans le permis minier Permis Test') and not exists (select 1 from motifs_parcelle(pg_temp.u('DEMO-0001')) where famille = 'Conflits' and bloquant), 'permis minier : à vérifier seulement';
+end $$;
+set local role qfield_cadastre;
+do $$ begin
+  assert (select count(*) from preparations) > 0 and (select count(*) from zones_sensibles) > 0, 'QField lit les cartes';
+  begin delete from zones_sensibles; raise exception 'KO QField zones'; exception when insufficient_privilege then null; end;
+  begin update preparations set etat = 'PRETE'; raise exception 'KO QField préparation'; exception when insufficient_privilege then null; end;
+end $$;
+set local role anon;
+do $$ begin
+  begin perform 1 from foncier.zones_carte; raise exception 'KO anon zones'; exception when insufficient_privilege then null; end;
+  begin perform foncier.chercher_localite('a'); raise exception 'KO anon recherche'; exception when insufficient_privilege then null; end;
 end $$;
 rollback;
 \echo TOUS LES TESTS SONT OK

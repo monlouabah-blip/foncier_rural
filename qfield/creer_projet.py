@@ -10,9 +10,9 @@ import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qgis.core import (  # noqa: E402
-    QgsApplication, QgsAttributeEditorContainer, QgsAttributeEditorField, QgsCoordinateReferenceSystem,
-    QgsDefaultValue, QgsEditFormConfig, QgsEditorWidgetSetup, QgsFieldConstraints, QgsFillSymbol, QgsMarkerSymbol,
-    QgsPalLayerSettings, QgsProject, QgsRasterLayer, QgsRectangle, QgsReferencedRectangle, QgsRuleBasedRenderer,
+    QgsApplication, QgsAttributeEditorContainer, QgsAttributeEditorField, QgsCategorizedSymbolRenderer, QgsCoordinateReferenceSystem,
+    QgsDefaultValue, QgsEditFormConfig, QgsEditorWidgetSetup, QgsFieldConstraints, QgsFillSymbol, QgsLineSymbol, QgsMarkerSymbol,
+    QgsPalLayerSettings, QgsProject, QgsRasterLayer, QgsRectangle, QgsReferencedRectangle, QgsRendererCategory, QgsRuleBasedRenderer,
     QgsVectorLayer, QgsVectorLayerSimpleLabeling)
 
 SORTIE = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
@@ -25,11 +25,11 @@ projet.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
 projet.setTitle("Foncier rural")
 
 
-def couche(table, nom, geom=None, type_geom=None, cle="uid"):
+def couche(table, nom, geom=None, type_geom=None, cle="uid", filtre=""):
     uri = f"service='foncier' key='{cle}' checkPrimaryKeyUnicity='0' "
     if geom:
         uri += f"srid=4326 type={type_geom} "
-    uri += f'table="foncier"."{table}"' + (f" ({geom})" if geom else "")
+    uri += f'table="foncier"."{table}"' + (f" ({geom})" if geom else "") + (f" sql={filtre}" if filtre else "")
     c = QgsVectorLayer(uri, nom, "postgres")
     if not c.isValid():
         sys.exit(f"Couche {table} illisible : le service « foncier » est-il configuré ?\n{c.error().message()}")
@@ -90,6 +90,11 @@ limites = couche("ref_limites", "Types de limite", cle="code")
 parcelles = couche("parcelles", "1. Parcelles")
 sommets = couche("sommets", "2. Sommets", "geom", "Point")
 voisins = couche("voisins", "3. Voisins")
+# Lecture seule : ce que le satellite et les cartes proposent, visible hors ligne
+points_visite = couche("points_visite", "Points à visiter", "geom", "Point")
+proposees = couche("preparations", "Limite proposée (hypothèse)", "geom", "MultiPolygon", cle="village_uid")
+zones_l = couche("zones_sensibles", "Rivières et routes", "geom", "MultiLineString", filtre="GeometryType(geom) = 'MULTILINESTRING'")
+zones_p = couche("zones_sensibles", "Eaux, forêts et permis", "geom", "MultiPolygon", filtre="GeometryType(geom) = 'MULTIPOLYGON'")
 
 UID = "uuid('WithoutBraces')"
 AGENT = "coalesce(@cloud_username, @user_full_name, 'inconnu')"
@@ -207,6 +212,17 @@ voisins.setDisplayExpression("\"nom\"")
 # ---------------------------------------------------------------- Apparence
 villages.setReadOnly(True)
 limites.setReadOnly(True)
+for c in (points_visite, proposees, zones_l, zones_p):
+    c.setReadOnly(True)
+proposees.renderer().setSymbol(QgsFillSymbol.createSimple({"style": "no", "outline_color": ORANGE, "outline_width": "0.7", "outline_style": "dot"}))
+points_visite.renderer().setSymbol(QgsMarkerSymbol.createSimple({"name": "circle", "color": "#ffffff", "outline_color": "#000000", "outline_width": "0.5", "size": "5.5"}))
+points_visite.setDisplayExpression("\"num\" || '. ' || \"libelle\"")
+COULEUR = {"EAU": "#2166ac", "MER": "#2166ac", "ROUTE": "#666666", "FORET": "#1b7837", "PROTEGE": "#1b7837", "MINE": "#762a83"}
+for c, types in ((zones_l, ("EAU", "MER", "ROUTE", "MINE", "PROTEGE", "FORET")), (zones_p, tuple(COULEUR))):
+    c.setRenderer(QgsCategorizedSymbolRenderer("type", [QgsRendererCategory(
+        t, QgsLineSymbol.createSimple({"line_color": COULEUR[t], "line_width": "0.6"}) if c is zones_l else
+        QgsFillSymbol.createSimple({"color": COULEUR[t] + "30", "outline_color": COULEUR[t], "outline_width": "0.6"}), t.capitalize()) for t in types]))
+    c.setDisplayExpression("coalesce(\"nom\", \"type\")")
 villages.renderer().setSymbol(QgsFillSymbol.createSimple({"style": "no", "outline_color": ORANGE, "outline_width": "0.8", "outline_style": "dash"}))
 base = QgsRuleBasedRenderer.Rule(None)
 for nom, filtre, sym in (("Borne", "\"type_sommet\" = 'BL'", {"name": "square", "color": "#ffffff", "outline_color": VERT, "outline_width": "0.8", "size": "4"}),
@@ -214,7 +230,7 @@ for nom, filtre, sym in (("Borne", "\"type_sommet\" = 'BL'", {"name": "square", 
     base.appendChild(QgsRuleBasedRenderer.Rule(QgsMarkerSymbol.createSimple(sym), filterExp=filtre, label=nom))
 sommets.setRenderer(QgsRuleBasedRenderer(base))
 bornes_v.renderer().setSymbol(QgsMarkerSymbol.createSimple({"name": "square", "color": ORANGE, "outline_color": "#333333", "outline_width": "0.6", "size": "4.5"}))
-for c, lettre in ((sommets, "S"), (bornes_v, "B")):
+for c, lettre in ((sommets, "S"), (bornes_v, "B"), (points_visite, "")):
     etiq = QgsPalLayerSettings()
     etiq.fieldName, etiq.isExpression = f"'{lettre}' || \"num\"", True
     fmt = etiq.format()
@@ -230,7 +246,8 @@ osm = QgsRasterLayer("type=xyz&url=https://tile.openstreetmap.org/%7Bz%7D/%7Bx%7
 projet.addMapLayer(osm, False)
 projet.layerTreeRoot().insertLayer(-1, osm)
 racine = projet.layerTreeRoot()
-for i, (titre, couches) in enumerate((("Étape 1 : le village", (bornes_v, voisins_v)), ("Étape 2 : les parcelles", (parcelles, sommets, voisins)))):
+for i, (titre, couches) in enumerate((("Étape 1 : le village", (bornes_v, voisins_v)), ("Étape 2 : les parcelles", (parcelles, sommets, voisins)),
+                                         ("Pour t'aider (à confirmer sur place)", (points_visite, proposees, zones_l, zones_p)))):
     groupe = racine.insertGroup(i, titre)
     for c in couches:
         noeud = racine.findLayer(c.id())

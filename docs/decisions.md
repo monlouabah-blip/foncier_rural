@@ -13,6 +13,13 @@
 - **La limite du village se lève sur le terrain, avant les parcelles.** Hénoc : il n'existe pas de limites prêtes. Le chef peut quand même charger une limite officielle depuis un fichier.
 - **Une parcelle dans un village non validé est signalée**, mais pas bloquée.
 
+- **La limite préparée par satellite est une hypothèse.** Chaque point du terrain revient au village qui l'atteint au moindre effort : traverser une rivière, un marais ou une pente coûte plus cher. Les coûts sont notre choix (`prepa/calcul.py`, `COUT`), pas une règle. Elle ne connaît ni l'histoire ni les accords. Elle n'est jamais copiée dans la limite du village. Une limite voisine déjà validée est respectée.
+- **Une carte ouverte ne bloque jamais.** Elle donne un point « à vérifier » : elle peut être décalée de plusieurs mètres et incomplète. Seules une forêt classée ou une aire protégée chargées par le chef bloquent une parcelle. Un permis minier est seulement signalé.
+- **L'eau vient des rivières et plans d'eau de la carte.** Elle est mesurée depuis le tracé, pas depuis la ligne des plus hautes eaux que demande l'annexe 3 : à mesurer sur place. Les petits ruisseaux ne sont pas contrôlés.
+- **Le calcul tourne dans GitHub Actions**, gratuit. Écarté : un serveur à payer. Les journaux y sont publics, donc sans nom de village ni position.
+
+Sources ouvertes : Overture Maps 2026-12-16 (dont OpenStreetMap, licence ODbL), relief Copernicus DEM 30 m, occupation du sol ESA WorldCover 2021.
+
 ## Sécurité
 Testé sur une base locale : un agent ne voit que ses parcelles, ne valide pas, ne change ni son rôle ni les règles ; un compte non relié ou désactivé ne voit rien ; un visiteur non connecté non plus ; QField ne peut ni décider ni supprimer une parcelle ; il reste toujours un chef actif. L'appli connectée a été essayée avec un compte chef et un compte agent, à travers PostgREST (le moteur d'API de Supabase) et une connexion simulée.
 Pas encore testé : le vrai projet Supabase, le vrai QFieldCloud, un vrai téléphone.
@@ -23,6 +30,6 @@ Les noms, pièces d'identité et litiges sont des données personnelles : vérif
 ## Reste à faire
 1. Photos visibles dans l'appli.
 2. Export des trois fichiers shape (polygone, points, lignes) pour SCCARTO. Il demande la projection TMCI-5.5 : **ses paramètres officiels n'ont pas été trouvés**, il faut les demander (AFOR ou BNETD/CIGN). En attendant, tout est stocké en longitude / latitude WGS 84, et les superficies sont calculées sur l'ellipsoïde, donc elles peuvent différer un peu de celles du plan officiel.
-3. Emprises du domaine public : 12,5 m de part et d'autre de l'axe des routes, 25 m le long des eaux navigables, lagunes, lacs et étangs (annexe 3).
-4. Empiètement sur titres fonciers, certificats existants et forêts classées : il faut ces couches.
+3. Couches officielles à obtenir puis à charger dans Réglages : forêts classées (SODEFOR), parcs (OIPR), permis miniers (cadastre minier). Aucune n'a été trouvée en accès libre.
+4. Empiètement sur titres fonciers et certificats existants : il faut ces couches.
 5. Suivi de la publicité de 30 jours et des oppositions.

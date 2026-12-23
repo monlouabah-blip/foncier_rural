@@ -82,6 +82,15 @@
       <h3>Équipe</h3>
       <p class="doux">Le nom d'agent doit être exactement le nom de son compte QFieldCloud.</p>
       <div id="equipe"></div>
+      <form id="form-couche" class="bloc">
+        <h3>Charger une carte officielle</h3>
+        <p class="doux">Elle sert à trouver les conflits. Elle remplace la précédente du même type.</p>
+        <label for="c-type">Type</label>
+        <select id="c-type"><option value="FORET">Forêts classées</option><option value="PROTEGE">Parcs et réserves</option><option value="MINE">Permis miniers</option></select>
+        <label for="c-source">Qui a donné ce fichier, et quand ?</label><input id="c-source" required maxlength="120">
+        <label for="c-fichier">Fichier GeoJSON en WGS 84</label><input id="c-fichier" type="file" required accept=".geojson,.json,application/geo+json,application/json">
+        <button class="btn plein">Enregistrer</button><p id="erreur-couche" class="erreur" role="status"></p>
+      </form>
     </div>
   </main>
   <footer class="cadre"><p id="pied"></p></footer>

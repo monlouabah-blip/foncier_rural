@@ -19,6 +19,7 @@ Ouvre `app/index.html` : tant que `config.js` contient `DEMO: true`, l'appli mon
 | `db/retirer_demo.sql` | Enlève les données fictives |
 | `qfield/` | Projet QGIS / QField prêt (`foncier_rural.qgz`) et le script qui le fabrique |
 | `.github/workflows/` | Installation de la base, mise en ligne, tests |
+| `prepa/` | Calcul de la limite proposée et des zones à risque, avec des données ouvertes |
 | `tests/` | Tests des contrôles et des droits, sur une base locale |
 | `docs/regles_afor.md` | Chaque contrôle et le texte d'où il vient |
 | `docs/decisions.md` | Choix faits et ce qui reste à faire |
@@ -40,8 +41,9 @@ Ouvre `app/index.html` : tant que `config.js` contient `DEMO: true`, l'appli mon
 6. Dans l'appli : le nom d'agent de chacun dans **Réglages**, et les noms des villages dans **Villages**.
 
 ## Ordre du travail
-1. **Le village** : les agents lèvent les bornes et notent les voisins. Le chef valide la limite.
-2. **Les parcelles** : les agents lèvent les champs dans les villages validés. Le chef valide chaque parcelle.
+1. **La préparation** : dans la fiche du village, le chef indique où il est. Le robot « Préparer les villages » propose une limite, des points à visiter et les villages à inviter. C'est une hypothèse.
+2. **Le village** : les agents lèvent les bornes et notent les voisins. Le chef valide la limite.
+3. **Les parcelles** : les agents lèvent les champs dans les villages validés. Le chef valide chaque parcelle.
 
 ## QField
 1. Envoie `qfield/foncier_rural.qgz` sur QFieldCloud. Chaque agent a son propre compte.
