@@ -31,8 +31,8 @@ Ouvre `app/index.html` : tant que `config.js` contient `DEMO: true`, l'appli mon
    |---|---|
    | `SUPABASE_DB_URL` | Adresse *Session pooler* de la base, avec son mot de passe |
    | `QFIELD_DB_PASSWORD` | Un nouveau mot de passe d'au moins 16 caractères, réservé à QField |
-   | `SUPABASE_URL` | Adresse du projet |
-   | `SUPABASE_ANON_KEY` | Clé *anon / publishable*, jamais `service_role` |
+
+   L'adresse du projet et sa clé publique (*publishable*) sont dans `.github/workflows/appli.yml`. Ne mets jamais la clé `service_role` ici.
 
 3. **Actions > Installer la base > Run workflow**, puis dans Supabase ajoute `foncier` aux *Exposed schemas* de la *Data API*, sans enlever ceux qui y sont.
 4. **Actions > Mise en ligne de l'appli > Run workflow** (après avoir activé *Pages* avec la source *GitHub Actions*).

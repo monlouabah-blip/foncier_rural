@@ -16,21 +16,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pret:
-    runs-on: ubuntu-latest
-    outputs:
-      ok: ${{ steps.v.outputs.ok }}
-    steps:
-      - id: v
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: |
-          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then echo "ok=oui" >> "$GITHUB_OUTPUT"
-          else echo "::notice::Pas encore de secrets (SUPABASE_URL, SUPABASE_ANON_KEY) : rien à faire."; [ "$GITHUB_EVENT_NAME" = push ]; fi
   deploy:
-    needs: pret
-    if: needs.pret.outputs.ok == 'oui'
+    if: ${{ !github.event.repository.private }}   # Pages gratuit demande un dépôt public
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -38,11 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Écrire la configuration (adresse + clé publique Supabase)
+        # Ces deux valeurs sont publiques : tout navigateur qui ouvre l'appli les reçoit. Ce sont les droits de la base qui protègent les données.
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_URL: https://dzvdylmktvymrmbftrga.supabase.co
+          SUPABASE_ANON_KEY: sb_publishable_a-Uia5oZG3RSwH3TtNoBAg_Gc9Eh_tE
         run: |
-          test -n "$SUPABASE_URL" && test -n "$SUPABASE_ANON_KEY" || { echo "Secrets SUPABASE_URL / SUPABASE_ANON_KEY manquants"; exit 1; }
           printf "window.CONFIG = { DEMO: false, SUPABASE_URL: '%s', SUPABASE_ANON_KEY: '%s' };\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > app/js/config.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
