@@ -1,7 +1,7 @@
 # Décisions (23/12/2026)
 
 - **Foncier rural d'abord**, choisi par Hénoc, en suivant les règles de l'AFOR.
-- **Appli séparée** de l'appli eau : autre projet Supabase, autre dossier.
+- **Appli séparée** de l'appli eau : autre dépôt, et un schéma `foncier` à part dans la base. Supabase gratuit limite à 2 projets actifs, donc les deux applis peuvent partager un projet.
 - **La limite est calculée à partir des sommets**, pas dessinée. Écarté : un polygone dessiné à part, car il peut ne pas correspondre aux points.
 - **Les contrôles sont en SQL, dans la base.** L'appli les affiche seulement. La démo montre les vrais résultats de ces contrôles.
 - **Le chef peut valider malgré une erreur, mais avec un commentaire.** Chaque décision est notée dans un journal.
@@ -14,6 +14,7 @@
 ## Sécurité
 Testé sur une base locale : un agent ne voit que ses parcelles, ne valide pas, ne change ni son rôle ni les règles ; un compte non relié ou désactivé ne voit rien ; un visiteur non connecté non plus ; QField ne peut ni décider ni supprimer une parcelle ; il reste toujours un chef actif. L'appli connectée a été essayée avec un compte chef et un compte agent, à travers PostgREST (le moteur d'API de Supabase) et une connexion simulée.
 Pas encore testé : le vrai projet Supabase, le vrai QFieldCloud, un vrai téléphone.
+Essayé avec la base de l'appli eau (copie locale) : sa structure ne change pas, ses tests passent toujours, et le compte QField du foncier ne lit pas ses tables.
 Pas couvert : tous les téléphones partagent le compte `qfield_cadastre` ; pas de sauvegarde automatique.
 Les noms, pièces d'identité et litiges sont des données personnelles : vérifier les obligations auprès de l'ARTCI avant de saisir de vraies personnes.
 

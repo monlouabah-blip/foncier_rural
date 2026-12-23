@@ -1,7 +1,7 @@
 -- =====================================================================
 -- Contrôle des collectes du foncier rural : base Supabase / PostGIS
 -- Peut être relancé sans risque. Appliqué par GitHub Actions (« Installer la base »).
--- Utilise un projet Supabase SÉPARÉ de celui de l'appli eau.
+-- Tout est dans le schéma « foncier » : à exposer dans Supabase (Data API > Exposed schemas).
 --
 -- Sources des règles :
 --  [ARR]  Arrêté interministériel n°0779 du 30 octobre 2025 (mesures d'une parcelle)
@@ -12,17 +12,20 @@
 -- =====================================================================
 create schema if not exists extensions;
 create extension if not exists postgis with schema extensions;
-set search_path = public, extensions;
+-- Espace à part : le foncier peut partager le projet Supabase d'une autre appli sans toucher à ses tables.
+create schema if not exists foncier;
+grant usage on schema foncier, extensions to authenticated;
+set search_path = foncier, extensions;
 
 -- ---------- Listes prédéfinies ----------
-create table if not exists public.ref_limites (
+create table if not exists foncier.ref_limites (
   code text primary key,
   libelle text not null,
   type_voisin text not null check (type_voisin in ('PERSONNE_PHYSIQUE','PERSONNE_MORALE','LIMITE_NATURELLE')),
   acceptee boolean not null,            -- false = motif de rejet dans le catalogue AFOR
   signature_requise boolean not null
 );
-insert into public.ref_limites values
+insert into foncier.ref_limites values
   ('PARCELLE',          'Parcelle voisine',                      'PERSONNE_PHYSIQUE', true,  true),
   ('PERSONNE_MORALE',   'Terrain d''une entité ou d''un groupe', 'PERSONNE_MORALE',   true,  true),
   ('COURS_EAU',         'Cours d''eau permanent (avec emprise)', 'LIMITE_NATURELLE',  true,  false),
@@ -40,7 +43,7 @@ insert into public.ref_limites values
 on conflict (code) do nothing;
 
 -- ---------- Réglages (modifiables par le chef) ----------
-create table if not exists public.regles_controle (
+create table if not exists foncier.regles_controle (
   id int primary key default 1 check (id = 1),
   bornes_min int not null default 4,                      -- [ARR] art. 4
   part_bornes_min double precision not null default 0.10, -- [ARR] art. 4
@@ -51,10 +54,10 @@ create table if not exists public.regles_controle (
   ecart_superficie_pct double precision not null default 5,  -- [CHEF]
   distance_mitoyen_m double precision not null default 10    -- [CHEF] en dessous, deux parcelles sont dites mitoyennes
 );
-insert into public.regles_controle (id) values (1) on conflict do nothing;
+insert into foncier.regles_controle (id) values (1) on conflict do nothing;
 
 -- ---------- Données de terrain ----------
-create table if not exists public.villages (
+create table if not exists foncier.villages (
   uid uuid primary key default gen_random_uuid(),
   region text not null, departement text not null, sous_prefecture text not null,
   nom text not null,
@@ -62,10 +65,10 @@ create table if not exists public.villages (
   unique (sous_prefecture, nom)
 );
 
-create table if not exists public.parcelles (
+create table if not exists foncier.parcelles (
   uid uuid primary key default gen_random_uuid(),   -- créé par le téléphone, donc utilisable hors ligne
   num_demande text not null,                         -- un doublon est signalé, pas refusé : hors ligne, l'agent ne peut pas savoir
-  village_uid uuid not null references public.villages(uid),
+  village_uid uuid not null references foncier.villages(uid),
   demandeur text not null,
   num_piece text,                                    -- numéro de la pièce d'identité
   type_cf text not null check (type_cf in ('INDIVIDUEL','COLLECTIF')),
@@ -84,12 +87,12 @@ create table if not exists public.parcelles (
   validation text not null default 'A_CONTROLER' check (validation in ('A_CONTROLER','VALIDEE','REJETEE')),
   commentaire_chef text, valide_par text, valide_le timestamptz
 );
-create index if not exists parcelles_geom_idx on public.parcelles using gist (geom);
-create index if not exists parcelles_agent_idx on public.parcelles (agent);
+create index if not exists parcelles_geom_idx on foncier.parcelles using gist (geom);
+create index if not exists parcelles_agent_idx on foncier.parcelles (agent);
 
-create table if not exists public.sommets (
+create table if not exists foncier.sommets (
   uid uuid primary key default gen_random_uuid(),
-  parcelle_uid uuid not null references public.parcelles(uid) on delete cascade,
+  parcelle_uid uuid not null references foncier.parcelles(uid) on delete cascade,
   num int not null check (num > 0),                  -- 1, 2, 3… dans le sens des aiguilles d'une montre
   type_sommet text not null check (type_sommet in ('BL','NB')),  -- BL = borné, NB = non borné
   type_leve text not null default 'GNSS' check (type_leve in ('GNSS','TERRESTRE','IMAGERIE')),
@@ -99,33 +102,33 @@ create table if not exists public.sommets (
   gps_lon double precision, gps_lat double precision, -- position du téléphone de l'agent
   geom geometry(Point, 4326) not null
 );
-create index if not exists sommets_parcelle_idx on public.sommets (parcelle_uid, num);
+create index if not exists sommets_parcelle_idx on foncier.sommets (parcelle_uid, num);
 
-create table if not exists public.voisins (           -- un tronçon de limite = un voisin
+create table if not exists foncier.voisins (           -- un tronçon de limite = un voisin
   uid uuid primary key default gen_random_uuid(),
-  parcelle_uid uuid not null references public.parcelles(uid) on delete cascade,
+  parcelle_uid uuid not null references foncier.parcelles(uid) on delete cascade,
   sommet_debut int not null, sommet_fin int not null, -- dans le sens des aiguilles d'une montre
-  nature text not null references public.ref_limites(code),
+  nature text not null references foncier.ref_limites(code),
   nom text,                                           -- nom du voisin ou du cours d'eau
   position text check (position in ('NORD','SUD','EST','OUEST')),
   signature text not null default 'ABSENTE' check (signature in ('SIGNEE','CARENCE','ABSENTE'))
 );
-create index if not exists voisins_parcelle_idx on public.voisins (parcelle_uid);
+create index if not exists voisins_parcelle_idx on foncier.voisins (parcelle_uid);
 
 -- ---------- La limite de la parcelle suit toujours les sommets ----------
 -- Les contrôles SCCARTO C12, C13, C23 et C24 (points = sommets) sont donc respectés d'office.
-create or replace function public.recalculer_parcelle(p uuid)
-returns void language plpgsql security definer set search_path = public, extensions as $$
+create or replace function foncier.recalculer_parcelle(p uuid)
+returns void language plpgsql security definer set search_path = foncier, extensions as $$
 declare n int; g geometry;
 begin
   select count(*), st_makeline(geom order by num, leve_le, uid) into n, g from sommets where parcelle_uid = p;
   if n >= 3 then g := st_makepolygon(st_addpoint(g, st_startpoint(g))); else g := null; end if;
   update parcelles set geom = g where uid = p and geom is distinct from g;
 end $$;
-revoke execute on function public.recalculer_parcelle(uuid) from public;
+revoke execute on function foncier.recalculer_parcelle(uuid) from public;
 
-create or replace function public.detail_modifie()
-returns trigger language plpgsql security definer set search_path = public, extensions as $$
+create or replace function foncier.detail_modifie()
+returns trigger language plpgsql security definer set search_path = foncier, extensions as $$
 declare p uuid;
 begin
   if tg_op = 'UPDATE' and new is not distinct from old then return null; end if;
@@ -139,36 +142,36 @@ begin
   end loop;
   return null;
 end $$;
-drop trigger if exists trg_sommets on public.sommets;
-create trigger trg_sommets after insert or update or delete on public.sommets
-  for each row execute function public.detail_modifie();
-drop trigger if exists trg_voisins on public.voisins;
-create trigger trg_voisins after insert or update or delete on public.voisins
-  for each row execute function public.detail_modifie();
+drop trigger if exists trg_sommets on foncier.sommets;
+create trigger trg_sommets after insert or update or delete on foncier.sommets
+  for each row execute function foncier.detail_modifie();
+drop trigger if exists trg_voisins on foncier.voisins;
+create trigger trg_voisins after insert or update or delete on foncier.voisins
+  for each row execute function foncier.detail_modifie();
 
 -- ---------- Comptes ----------
-create table if not exists public.profils (
+create table if not exists foncier.profils (
   user_id uuid primary key references auth.users(id) on delete cascade,
   email text, nom text,
   role text not null default 'agent' check (role in ('chef','agent')),
   actif boolean not null default true,
   agent text                                          -- nom de l'agent tel qu'il apparaît dans QField
 );
-create or replace function public.creer_profil()
-returns trigger language plpgsql security definer set search_path = public as $$
+create or replace function foncier.creer_profil()
+returns trigger language plpgsql security definer set search_path = foncier as $$
 begin
   insert into profils (user_id, email) values (new.id, new.email) on conflict do nothing;
   return new;
 end $$;
-drop trigger if exists trg_creer_profil on auth.users;
-create trigger trg_creer_profil after insert on auth.users for each row execute function public.creer_profil();
-insert into public.profils (user_id, email) select id, email from auth.users on conflict do nothing;
+drop trigger if exists trg_creer_profil_foncier on auth.users;
+create trigger trg_creer_profil_foncier after insert on auth.users for each row execute function foncier.creer_profil();
+insert into foncier.profils (user_id, email) select id, email from auth.users on conflict do nothing;
 -- Installation : s'il n'y a encore aucun chef, le plus ancien compte le devient. Ensuite, le chef gère l'équipe dans l'appli.
-update public.profils set role = 'chef'
- where user_id = (select id from auth.users order by created_at limit 1) and not exists (select 1 from public.profils where role = 'chef');
+update foncier.profils set role = 'chef'
+ where user_id = (select id from auth.users order by created_at limit 1) and not exists (select 1 from foncier.profils where role = 'chef');
 -- Il doit toujours rester un chef actif
-create or replace function public.garder_un_chef()
-returns trigger language plpgsql security definer set search_path = public as $$
+create or replace function foncier.garder_un_chef()
+returns trigger language plpgsql security definer set search_path = foncier as $$
 begin
   if old.role = 'chef' and old.actif and not (new.role = 'chef' and new.actif)
      and not exists (select 1 from profils where role = 'chef' and actif and user_id <> old.user_id) then
@@ -176,21 +179,21 @@ begin
   end if;
   return new;
 end $$;
-drop trigger if exists trg_garder_un_chef on public.profils;
-create trigger trg_garder_un_chef before update on public.profils for each row execute function public.garder_un_chef();
+drop trigger if exists trg_garder_un_chef on foncier.profils;
+create trigger trg_garder_un_chef before update on foncier.profils for each row execute function foncier.garder_un_chef();
 
-create or replace function public.est_chef() returns boolean
-language sql stable security definer set search_path = public as
+create or replace function foncier.est_chef() returns boolean
+language sql stable security definer set search_path = foncier as
 $$ select exists (select 1 from profils where user_id = auth.uid() and role = 'chef' and actif) $$;
-create or replace function public.mon_agent() returns text
-language sql stable security definer set search_path = public as
+create or replace function foncier.mon_agent() returns text
+language sql stable security definer set search_path = foncier as
 $$ select agent from profils where user_id = auth.uid() and actif $$;
 
 -- ---------- Les contrôles ----------
 -- Une ligne par problème. bloquant = motif de rejet ou règle de l'AFOR ; sinon simple point à vérifier.
-create or replace function public.motifs_parcelle(p_uid uuid)
+create or replace function foncier.motifs_parcelle(p_uid uuid)
 returns table (famille text, bloquant boolean, texte text, source text)
-language plpgsql stable security definer set search_path = public, extensions as $$
+language plpgsql stable security definer set search_path = foncier, extensions as $$
 declare
   p parcelles; r regles_controle; v villages;
   n int; nb int; aire double precision; duree double precision; k int; t text; x record;
@@ -338,11 +341,11 @@ begin
     texte := replace(texte, '.', ','); return next;
   end if;
 end $$;
-revoke execute on function public.motifs_parcelle(uuid) from public, anon;
-grant execute on function public.motifs_parcelle(uuid) to authenticated;
+revoke execute on function foncier.motifs_parcelle(uuid) from public, anon;
+grant execute on function foncier.motifs_parcelle(uuid) to authenticated;
 
-drop view if exists public.controle_parcelles;
-create view public.controle_parcelles with (security_invoker = true) as
+drop view if exists foncier.controle_parcelles;
+create view foncier.controle_parcelles with (security_invoker = true) as
 select p.uid, p.num_demande, p.demandeur, p.num_piece, p.type_cf, p.mode_acces, p.date_cession, p.superficie_declaree_ha,
        p.date_constat, p.projet, p.ota, p.point_rattachement, p.agent, p.remarques, p.recu_le,
        p.validation, p.commentaire_chef, p.valide_par, p.valide_le,
@@ -350,27 +353,27 @@ select p.uid, p.num_demande, p.demandeur, p.num_piece, p.type_cf, p.mode_acces, 
        round((st_area(p.geom::geography) / 10000)::numeric, 4) as superficie_ha,
        round(st_perimeter(p.geom::geography)::numeric, 2) as perimetre_m,
        st_asgeojson(p.geom, 8)::json as geojson,
-       (select max(s.leve_le) from public.sommets s where s.parcelle_uid = p.uid) as leve_le,
+       (select max(s.leve_le) from foncier.sommets s where s.parcelle_uid = p.uid) as leve_le,
        m.motifs,
        case when m.bloquants > 0 then 'A_CORRIGER' when m.total > 0 then 'A_VERIFIER' else 'OK' end as controle
-  from public.parcelles p join public.villages v on v.uid = p.village_uid
+  from foncier.parcelles p join foncier.villages v on v.uid = p.village_uid
   cross join lateral (
     select coalesce(json_agg(json_build_object('famille', f.famille, 'bloquant', f.bloquant, 'texte', f.texte, 'source', f.source)), '[]') as motifs,
            count(*) as total, count(*) filter (where f.bloquant) as bloquants
-      from public.motifs_parcelle(p.uid) f) m;
+      from foncier.motifs_parcelle(p.uid) f) m;
 
-drop view if exists public.sommets_carte;
-create view public.sommets_carte with (security_invoker = true) as
+drop view if exists foncier.sommets_carte;
+create view foncier.sommets_carte with (security_invoker = true) as
 select s.uid, s.parcelle_uid, s.num, s.type_sommet, s.type_leve, s.precision_cm, s.leve_le,
        (nullif(s.photo, '') is not null) as photo_presente, st_x(s.geom) as lon, st_y(s.geom) as lat, s.gps_lon, s.gps_lat
-  from public.sommets s;
-drop view if exists public.villages_carte;
-create view public.villages_carte with (security_invoker = true) as
-select uid, nom, sous_prefecture, st_asgeojson(geom, 7)::json as geojson from public.villages;
+  from foncier.sommets s;
+drop view if exists foncier.villages_carte;
+create view foncier.villages_carte with (security_invoker = true) as
+select uid, nom, sous_prefecture, st_asgeojson(geom, 7)::json as geojson from foncier.villages;
 
 -- ---------- La décision du chef reste fiable ----------
-create or replace function public.proteger_decision()
-returns trigger language plpgsql set search_path = public, extensions as $$
+create or replace function foncier.proteger_decision()
+returns trigger language plpgsql set search_path = foncier, extensions as $$
 begin
   if tg_op = 'INSERT' then
     if current_user = 'qfield_cadastre' then
@@ -397,27 +400,27 @@ begin
   end if;
   return new;
 end $$;
-drop trigger if exists trg_proteger_decision on public.parcelles;
-create trigger trg_proteger_decision before insert or update on public.parcelles
-  for each row execute function public.proteger_decision();
+drop trigger if exists trg_proteger_decision on foncier.parcelles;
+create trigger trg_proteger_decision before insert or update on foncier.parcelles
+  for each row execute function foncier.proteger_decision();
 
 -- Champs laissés vides par le téléphone hors ligne : la base met la valeur par défaut
-create or replace function public.completer_detail()
-returns trigger language plpgsql set search_path = public as $$
+create or replace function foncier.completer_detail()
+returns trigger language plpgsql set search_path = foncier as $$
 begin
   new.uid := coalesce(new.uid, gen_random_uuid());
   if tg_table_name = 'sommets' then new.type_leve := coalesce(new.type_leve, 'GNSS');
   else new.signature := coalesce(new.signature, 'ABSENTE'); end if;
   return new;
 end $$;
-drop trigger if exists trg_a_completer on public.sommets;
-create trigger trg_a_completer before insert on public.sommets for each row execute function public.completer_detail();
-drop trigger if exists trg_a_completer on public.voisins;
-create trigger trg_a_completer before insert on public.voisins for each row execute function public.completer_detail();
+drop trigger if exists trg_a_completer on foncier.sommets;
+create trigger trg_a_completer before insert on foncier.sommets for each row execute function foncier.completer_detail();
+drop trigger if exists trg_a_completer on foncier.voisins;
+create trigger trg_a_completer before insert on foncier.voisins for each row execute function foncier.completer_detail();
 
 -- Le chef ajoute un village depuis l'appli. La limite est un GeoJSON en longitude / latitude (WGS 84).
-create or replace function public.enregistrer_village(p_region text, p_departement text, p_sous_prefecture text, p_nom text, p_geojson json default null)
-returns uuid language plpgsql security definer set search_path = public, extensions as $$
+create or replace function foncier.enregistrer_village(p_region text, p_departement text, p_sous_prefecture text, p_nom text, p_geojson json default null)
+returns uuid language plpgsql security definer set search_path = foncier, extensions as $$
 declare g geometry; u uuid;
 begin
   if not est_chef() then raise exception 'Seul le chef peut ajouter un village'; end if;
@@ -441,25 +444,25 @@ begin
   returning uid into u;
   return u;
 end $$;
-revoke execute on function public.enregistrer_village(text, text, text, text, json) from public, anon;
-grant execute on function public.enregistrer_village(text, text, text, text, json) to authenticated;
+revoke execute on function foncier.enregistrer_village(text, text, text, text, json) from public, anon;
+grant execute on function foncier.enregistrer_village(text, text, text, text, json) to authenticated;
 
 -- Journal des décisions : rien ne s'efface
-create table if not exists public.journal_decisions (
+create table if not exists foncier.journal_decisions (
   id bigint generated always as identity primary key,
   parcelle_uid uuid not null, num_demande text not null,
   avant text, apres text not null, commentaire text, par text, le timestamptz not null default now()
 );
-create or replace function public.noter_decision()
-returns trigger language plpgsql security definer set search_path = public as $$
+create or replace function foncier.noter_decision()
+returns trigger language plpgsql security definer set search_path = foncier as $$
 begin
   insert into journal_decisions (parcelle_uid, num_demande, avant, apres, commentaire, par)
   values (new.uid, new.num_demande, old.validation, new.validation, new.commentaire_chef, new.valide_par);
   return null;
 end $$;
-drop trigger if exists trg_noter_decision on public.parcelles;
-create trigger trg_noter_decision after update on public.parcelles for each row
-  when (old.validation is distinct from new.validation) execute function public.noter_decision();
+drop trigger if exists trg_noter_decision on foncier.parcelles;
+create trigger trg_noter_decision after update on foncier.parcelles for each row
+  when (old.validation is distinct from new.validation) execute function foncier.noter_decision();
 
 -- ---------- Droits ----------
 do $$
@@ -472,50 +475,50 @@ do $$
 declare t text;
 begin
   foreach t in array array['ref_limites','regles_controle','villages','parcelles','sommets','voisins','profils','journal_decisions'] loop
-    execute format('alter table public.%I enable row level security', t);
-    execute format('revoke all on public.%I from anon, authenticated', t);
-    execute format('grant select on public.%I to authenticated', t);
-    execute format('drop policy if exists lecture on public.%I', t);
+    execute format('alter table foncier.%I enable row level security', t);
+    execute format('revoke all on foncier.%I from anon, authenticated', t);
+    execute format('grant select on foncier.%I to authenticated', t);
+    execute format('drop policy if exists lecture on foncier.%I', t);
   end loop;
 end $$;
-create policy lecture on public.ref_limites for select to authenticated using (est_chef() or mon_agent() is not null);
-create policy lecture on public.regles_controle for select to authenticated using (est_chef() or mon_agent() is not null);
-create policy lecture on public.villages for select to authenticated using (est_chef() or mon_agent() is not null);
-create policy lecture on public.parcelles for select to authenticated using (est_chef() or agent = mon_agent());
-create policy lecture on public.sommets for select to authenticated
-  using (exists (select 1 from public.parcelles p where p.uid = parcelle_uid));
-create policy lecture on public.voisins for select to authenticated
-  using (exists (select 1 from public.parcelles p where p.uid = parcelle_uid));
-create policy lecture on public.profils for select to authenticated using (user_id = auth.uid() or est_chef());
-create policy lecture on public.journal_decisions for select to authenticated using (est_chef());
+create policy lecture on foncier.ref_limites for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.regles_controle for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.villages for select to authenticated using (est_chef() or mon_agent() is not null);
+create policy lecture on foncier.parcelles for select to authenticated using (est_chef() or agent = mon_agent());
+create policy lecture on foncier.sommets for select to authenticated
+  using (exists (select 1 from foncier.parcelles p where p.uid = parcelle_uid));
+create policy lecture on foncier.voisins for select to authenticated
+  using (exists (select 1 from foncier.parcelles p where p.uid = parcelle_uid));
+create policy lecture on foncier.profils for select to authenticated using (user_id = auth.uid() or est_chef());
+create policy lecture on foncier.journal_decisions for select to authenticated using (est_chef());
 
-grant update (validation, commentaire_chef) on public.parcelles to authenticated;
-drop policy if exists decision on public.parcelles;
-create policy decision on public.parcelles for update to authenticated using (est_chef()) with check (est_chef());
-grant update (nom, role, actif, agent) on public.profils to authenticated;
-drop policy if exists equipe on public.profils;
-create policy equipe on public.profils for update to authenticated using (est_chef()) with check (est_chef());
-grant update on public.regles_controle to authenticated;
-drop policy if exists reglage on public.regles_controle;
-create policy reglage on public.regles_controle for update to authenticated using (est_chef()) with check (est_chef());
+grant update (validation, commentaire_chef) on foncier.parcelles to authenticated;
+drop policy if exists decision on foncier.parcelles;
+create policy decision on foncier.parcelles for update to authenticated using (est_chef()) with check (est_chef());
+grant update (nom, role, actif, agent) on foncier.profils to authenticated;
+drop policy if exists equipe on foncier.profils;
+create policy equipe on foncier.profils for update to authenticated using (est_chef()) with check (est_chef());
+grant update on foncier.regles_controle to authenticated;
+drop policy if exists reglage on foncier.regles_controle;
+create policy reglage on foncier.regles_controle for update to authenticated using (est_chef()) with check (est_chef());
 
-revoke all on public.controle_parcelles, public.sommets_carte, public.villages_carte from anon, authenticated;
-grant select on public.controle_parcelles, public.sommets_carte, public.villages_carte to authenticated;
+revoke all on foncier.controle_parcelles, foncier.sommets_carte, foncier.villages_carte from anon, authenticated;
+grant select on foncier.controle_parcelles, foncier.sommets_carte, foncier.villages_carte to authenticated;
 
 -- QField : saisir et corriger, jamais décider ni supprimer une parcelle
-alter role qfield_cadastre set search_path = public, extensions;   -- sinon QGIS ne trouve pas PostGIS
-grant usage on schema public, extensions to qfield_cadastre;
-grant select on public.ref_limites, public.villages, public.parcelles, public.sommets, public.voisins to qfield_cadastre;
-grant insert on public.parcelles to qfield_cadastre;  -- les champs de décision sont remis à zéro par trg_proteger_decision
+alter role qfield_cadastre set search_path = foncier, extensions;   -- sinon QGIS ne trouve pas PostGIS
+grant usage on schema foncier, extensions to qfield_cadastre;
+grant select on foncier.ref_limites, foncier.villages, foncier.parcelles, foncier.sommets, foncier.voisins to qfield_cadastre;
+grant insert on foncier.parcelles to qfield_cadastre;  -- les champs de décision sont remis à zéro par trg_proteger_decision
 grant update (num_demande, village_uid, demandeur, num_piece, type_cf, mode_acces, date_cession, cession_avec_cf,
   superficie_declaree_ha, litige, litige_detail, date_constat, projet, ota, point_rattachement, agent, remarques)
-  on public.parcelles to qfield_cadastre;
-grant insert, update, delete on public.sommets, public.voisins to qfield_cadastre;
+  on foncier.parcelles to qfield_cadastre;
+grant insert, update, delete on foncier.sommets, foncier.voisins to qfield_cadastre;
 do $$
 declare t text;
 begin
   foreach t in array array['ref_limites','villages','parcelles','sommets','voisins'] loop
-    execute format('drop policy if exists terrain on public.%I', t);
-    execute format('create policy terrain on public.%I to qfield_cadastre using (true) with check (true)', t);
+    execute format('drop policy if exists terrain on foncier.%I', t);
+    execute format('create policy terrain on foncier.%I to qfield_cadastre using (true) with check (true)', t);
   end loop;
 end $$;

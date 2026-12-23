@@ -29,7 +29,7 @@ def couche(table, nom, geom=None, type_geom=None, cle="uid"):
     uri = f"service='foncier' key='{cle}' checkPrimaryKeyUnicity='0' "
     if geom:
         uri += f"srid=4326 type={type_geom} "
-    uri += f'table="public"."{table}"' + (f" ({geom})" if geom else "")
+    uri += f'table="foncier"."{table}"' + (f" ({geom})" if geom else "")
     c = QgsVectorLayer(uri, nom, "postgres")
     if not c.isValid():
         sys.exit(f"Couche {table} illisible : le service « foncier » est-il configuré ?\n{c.error().message()}")

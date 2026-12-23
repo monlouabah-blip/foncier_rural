@@ -22,7 +22,7 @@ function sourceDemo() {
 }
 
 function sourceSupabase(cfg) {
-  const sb = supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  const sb = supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, { db: { schema: 'foncier' } });
   const ok = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
   // L'API renvoie 1000 lignes au plus par appel : on lit page par page
   async function pages(vue, tri) {

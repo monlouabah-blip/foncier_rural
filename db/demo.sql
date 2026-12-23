@@ -1,7 +1,7 @@
 -- Données FICTIVES : village, personnes et parcelles inventés. À ne pas mélanger avec de vraies données.
 -- Coordonnées en mètres autour d'un point d'origine, puis converties en longitude / latitude.
 begin;
-set local search_path = public, extensions;
+set local search_path = foncier, extensions;
 delete from parcelles where num_demande like 'DEMO-%';
 delete from villages where nom = 'Village DEMO';
 

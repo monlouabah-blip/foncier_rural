@@ -1,6 +1,6 @@
 -- Fabrique app/data/demo.js à partir de la base de test : la démo montre les vrais résultats des contrôles SQL.
 -- psql -At -d base_test -f db/exporter_demo.sql > app/data/demo.js
-set search_path = public, extensions;
+set search_path = foncier, extensions;
 select 'window.DEMO = ' || json_build_object(
   'villages', (select json_agg(v) from villages_carte v),
   'parcelles', (select json_agg(p order by num_demande) from controle_parcelles p),

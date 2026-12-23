@@ -24,7 +24,7 @@ Ouvre `app/index.html` : tant que `config.js` contient `DEMO: true`, l'appli mon
 | `docs/decisions.md` | Choix faits et ce qui reste à faire |
 
 ## Mettre en service
-1. **Supabase** : crée un projet séparé de l'appli eau. Dans *Authentication*, désactive les inscriptions libres.
+1. **Supabase** : tout est rangé dans le schéma `foncier`. Il peut donc aller dans son propre projet, ou dans un projet qui sert déjà à une autre appli. Dans *Authentication*, désactive les inscriptions libres.
 2. **Secrets GitHub** (*Settings > Secrets and variables > Actions*) :
 
    | Secret | Valeur |
@@ -34,7 +34,7 @@ Ouvre `app/index.html` : tant que `config.js` contient `DEMO: true`, l'appli mon
    | `SUPABASE_URL` | Adresse du projet |
    | `SUPABASE_ANON_KEY` | Clé *anon / publishable*, jamais `service_role` |
 
-3. **Actions > Installer la base > Run workflow**.
+3. **Actions > Installer la base > Run workflow**, puis dans Supabase ajoute `foncier` aux *Exposed schemas* de la *Data API*, sans enlever ceux qui y sont.
 4. **Actions > Mise en ligne de l'appli > Run workflow** (après avoir activé *Pages* avec la source *GitHub Actions*).
 5. Dans Supabase, crée ton compte en premier : le premier compte devient chef. Crée ensuite ceux des agents.
 6. Dans l'appli, onglet **Réglages** : le nom d'agent de chacun et les villages.

@@ -1,6 +1,6 @@
 -- Tests des contrôles et des droits. Tout est annulé à la fin (rollback). Base de TEST seulement.
 begin;
-set local search_path = public, extensions;
+set local search_path = foncier, extensions;
 create function pg_temp.a(num text, morceau text) returns boolean language sql as
 $$ select exists (select 1 from motifs_parcelle((select uid from parcelles where num_demande = num)) f where f.texte like '%' || morceau || '%') $$;
 create function pg_temp.nb(num text) returns bigint language sql as
@@ -83,9 +83,9 @@ set local request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000004';
 do $$ begin assert (select count(*) from controle_parcelles) = 0, 'compte désactivé'; end $$;
 set local role anon; set local request.jwt.claim.sub = '';
 do $$ begin
-  begin perform 1 from parcelles; raise exception 'KO anon'; exception when insufficient_privilege then null; end;
-  begin perform 1 from controle_parcelles; raise exception 'KO anon vue'; exception when insufficient_privilege then null; end;
-  begin perform motifs_parcelle(gen_random_uuid()); raise exception 'KO anon fonction'; exception when insufficient_privilege then null; end;
+  begin perform 1 from foncier.parcelles; raise exception 'KO anon'; exception when insufficient_privilege then null; end;
+  begin perform 1 from foncier.controle_parcelles; raise exception 'KO anon vue'; exception when insufficient_privilege then null; end;
+  begin perform foncier.motifs_parcelle(gen_random_uuid()); raise exception 'KO anon fonction'; exception when insufficient_privilege then null; end;
 end $$;
 
 -- 4. La décision du chef
