@@ -1,0 +1,60 @@
+name: Installer la base
+
+on:
+  workflow_dispatch:
+    inputs:
+      demo:
+        description: "Données fictives"
+        type: choice
+        options: [ne rien changer, ajouter, retirer]
+        default: ne rien changer
+  push:
+    branches: [main]
+    paths: ["db/schema.sql"]
+
+permissions:
+  contents: read
+concurrency:
+  group: base
+
+jobs:
+  pret:
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.v.outputs.ok }}
+    steps:
+      - id: v
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          QFIELD_DB_PASSWORD: ${{ secrets.QFIELD_DB_PASSWORD }}
+        run: |
+          if [ -n "$SUPABASE_DB_URL" ] && [ -n "$QFIELD_DB_PASSWORD" ]; then echo "ok=oui" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Pas encore de secrets (SUPABASE_DB_URL, QFIELD_DB_PASSWORD) : rien à faire."; [ "$GITHUB_EVENT_NAME" = push ]; fi
+  base:
+    needs: pret
+    if: needs.pret.outputs.ok == 'oui'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      QFIELD_DB_PASSWORD: ${{ secrets.QFIELD_DB_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier les secrets
+        run: |
+          test -n "$SUPABASE_DB_URL" || { echo "::error::Secret SUPABASE_DB_URL manquant"; exit 1; }
+          test ${#QFIELD_DB_PASSWORD} -ge 16 || { echo "::error::Secret QFIELD_DB_PASSWORD manquant ou trop court (16 caractères au moins)"; exit 1; }
+      - name: Tables, contrôles et droits
+        run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 --single-transaction -f db/schema.sql
+      - name: Mot de passe du compte QField
+        run: |
+          psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 <<'SQL'
+          \getenv mdp QFIELD_DB_PASSWORD
+          alter role qfield_cadastre login password :'mdp';
+          SQL
+      - name: Données fictives
+        if: inputs.demo == 'ajouter'
+        run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 -f db/demo.sql
+      - name: Retirer les données fictives
+        if: inputs.demo == 'retirer'
+        run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 -f db/retirer_demo.sql

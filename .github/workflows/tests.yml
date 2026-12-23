@@ -1,0 +1,29 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env: { POSTGRES_PASSWORD: essai, POSTGRES_DB: foncier_test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: essai
+      PGDATABASE: foncier_test
+    steps:
+      - uses: actions/checkout@v4
+      # L'image installe PostGIS dans « public » ; Supabase le met dans « extensions »
+      - run: psql -v ON_ERROR_STOP=1 -c "drop extension if exists postgis_tiger_geocoder cascade" -c "drop extension if exists postgis_topology cascade" -c "drop extension if exists postgis cascade"
+      - run: psql -q -v ON_ERROR_STOP=1 -f tests/faux_supabase.sql -f db/schema.sql -f db/demo.sql -f db/schema.sql
+      - run: psql -q -v ON_ERROR_STOP=1 -f tests/test_base.sql

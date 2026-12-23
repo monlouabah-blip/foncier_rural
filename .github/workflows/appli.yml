@@ -1,0 +1,52 @@
+name: Mise en ligne de l'appli
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/appli.yml"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  pret:
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.v.outputs.ok }}
+    steps:
+      - id: v
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then echo "ok=oui" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Pas encore de secrets (SUPABASE_URL, SUPABASE_ANON_KEY) : rien à faire."; [ "$GITHUB_EVENT_NAME" = push ]; fi
+  deploy:
+    needs: pret
+    if: needs.pret.outputs.ok == 'oui'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Écrire la configuration (adresse + clé publique Supabase)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          test -n "$SUPABASE_URL" && test -n "$SUPABASE_ANON_KEY" || { echo "Secrets SUPABASE_URL / SUPABASE_ANON_KEY manquants"; exit 1; }
+          printf "window.CONFIG = { DEMO: false, SUPABASE_URL: '%s', SUPABASE_ANON_KEY: '%s' };\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > app/js/config.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,275 @@
+/* Contrôle des levés de parcelles rurales : liste, carte, agents, fiche et décision. */
+(() => {
+  'use strict';
+  const cfg = window.CONFIG || {};
+  const source = creerSource(cfg);
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fz = { timeZone: 'Africa/Abidjan' };
+  const jour = d => d ? new Date(d).toLocaleDateString('fr-FR', fz) : 'non renseignée';
+  const heure = d => new Date(d).toLocaleString('fr-FR', { ...fz, dateStyle: 'short', timeStyle: 'short' });
+  const nb = (x, d = 2) => x == null ? '–' : Number(x).toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? 's' : ''}`;
+
+  const ETAT = { OK: 'Sans erreur', A_VERIFIER: 'À vérifier', A_CORRIGER: 'À corriger' };
+  const REMPLI = { OK: '#009e60', A_VERIFIER: '#f38030', A_CORRIGER: '#b2182b' };
+  const DECISION = { VALIDEE: 'Validée par le chef', REJETEE: 'Rejetée par le chef', A_CONTROLER: 'Pas encore de décision' };
+  const FAMILLES = {
+    Limites: 'Pas de chevauchement, bien raccordée, dans le village',
+    Bornes: 'Assez de bornes, bien placées, assez précises',
+    Voisins: 'Tour complet, noms et signatures présents',
+    Dossier: 'Pièces et dates présentes',
+    Agent: 'Agent sur place, photos présentes, durée normale',
+  };
+  const e = { moi: null, villages: [], parcelles: [], carte: null, couche: null, plan: null, ouverte: null };
+
+  // ------------------------------------------------------------ démarrage
+  async function demarrer() {
+    e.moi = await source.session();
+    $('#connexion').hidden = !!e.moi; $('#appli').hidden = !e.moi;
+    if (!e.moi) return;
+    $('#qui').textContent = source.demo ? 'Version de démonstration, avec des données fictives'
+      : `${e.moi.nom}, ${e.moi.role === 'chef' ? "chef d'équipe" : 'agent'}`;
+    $('#quitter').hidden = $('#export').hidden = !!source.demo;
+    $('#t-reglages').hidden = source.demo || e.moi.role !== 'chef';
+    await charger();
+    if (e.moi.lie === false) dire("Ton compte n'est pas encore relié à ton nom d'agent. Demande au chef de le faire.");
+  }
+  function dire(t) { $('#message').textContent = t || ''; $('#message').hidden = !t; }
+
+  async function charger() {
+    try { Object.assign(e, await source.tout()); dire(''); }
+    catch { dire('Impossible de charger les données. Vérifie ta connexion.'); return; }
+    rendre();
+  }
+
+  $('#form-connexion').addEventListener('submit', async ev => {
+    ev.preventDefault(); $('#erreur-connexion').textContent = '';
+    try { await source.connecter($('#email').value.trim(), $('#mdp').value); $('#mdp').value = ''; await demarrer(); }
+    catch { $('#erreur-connexion').textContent = 'E-mail ou mot de passe incorrect.'; }
+  });
+  $('#quitter').addEventListener('click', async () => { await source.quitter(); location.reload(); });
+
+  function rendre() {
+    const ps = e.parcelles, c = k => ps.filter(p => p.controle === k).length;
+    $('#chiffres').innerHTML = [['Parcelles', ps.length], ['À corriger', c('A_CORRIGER')], ['À vérifier', c('A_VERIFIER')],
+      ['Validées', ps.filter(p => p.validation === 'VALIDEE').length]].map(([t, n]) => `<div><dt>${t}</dt><dd>${n}</dd></div>`).join('');
+    const v = e.villages[0];
+    $('#pied').textContent = (e.villages.length === 1 ? `${v.nom}, ${v.sous_prefecture}. ` : '') +
+      "Contrôles tirés des textes de l'AFOR. Cette appli n'est pas un outil officiel de l'AFOR.";
+    rendreListe(); rendreAgents(); if (e.carte) rendreCarte();
+  }
+
+  // ------------------------------------------------------------ liste
+  // Petit croquis de la parcelle, nord en haut
+  function croquis(p) {
+    const pts = p.geojson?.coordinates?.[0];
+    if (!pts) return '<svg class="croquis" viewBox="0 0 84 84" aria-hidden="true"></svg>';
+    const k = Math.cos(pts[0][1] * Math.PI / 180), xs = pts.map(q => q[0] * k), ys = pts.map(q => -q[1]);
+    const x0 = Math.min(...xs), y0 = Math.min(...ys), l = Math.max(...xs) - x0, h = Math.max(...ys) - y0, z = 72 / Math.max(l, h);
+    const xy = pts.map((_, i) => [6 + (xs[i] - x0) * z + (72 - l * z) / 2, 6 + (ys[i] - y0) * z + (72 - h * z) / 2].map(n => n.toFixed(1)));
+    return `<svg class="croquis" viewBox="0 0 84 84" aria-hidden="true"><polygon points="${xy.map(q => q.join()).join(' ')}"/>${
+      xy.slice(1).map(q => `<circle cx="${q[0]}" cy="${q[1]}" r="2.6"/>`).join('')}</svg>`;
+  }
+  const badge = p => `<span class="etat ${esc(p.controle)}">${ETAT[p.controle]}</span>`;
+
+  function rendreListe() {
+    const f = $('#filtre').value, q = $('#recherche').value.trim().toLowerCase();
+    const vus = e.parcelles.filter(p => (f === 'tout' || p.controle === f || p.validation === f || f === 'attente' && p.validation === 'A_CONTROLER')
+      && (!q || [p.num_demande, p.demandeur, p.agent].join(' ').toLowerCase().includes(q)));
+    $('#liste').innerHTML = vus.map(p => `<li><button data-uid="${esc(p.uid)}">${croquis(p)}<span>
+        <span class="ligne1"><span class="num">${esc(p.num_demande)}</span>${badge(p)}</span>
+        <span class="doux">${esc(p.demandeur)}, ${nb(p.superficie_ha)} ha, levée par ${esc(p.agent)}</span>
+        ${p.motifs.slice(0, 2).map(m => `<span class="motif">${esc(m.texte)}</span>`).join('')}
+        ${p.motifs.length > 2 ? `<span class="motif doux">et ${pluriel(p.motifs.length - 2, 'autre')}</span>` : ''}
+        ${p.validation !== 'A_CONTROLER' ? `<span class="decision">${DECISION[p.validation]}</span>` : ''}
+      </span></button></li>`).join('') || `<li class="vide">${e.parcelles.length ? 'Aucune parcelle ici.' : 'Aucune parcelle pour le moment. Elles arrivent ici dès que les agents synchronisent QField.'}</li>`;
+  }
+  $('#filtre').addEventListener('change', rendreListe);
+  $('#recherche').addEventListener('input', rendreListe);
+  $('#liste').addEventListener('click', ev => { const b = ev.target.closest('[data-uid]'); if (b) ouvrir(b.dataset.uid); });
+
+  // ------------------------------------------------------------ agents
+  function rendreAgents() {
+    const par = Map.groupBy ? Map.groupBy(e.parcelles, p => p.agent) : e.parcelles.reduce((m, p) => m.set(p.agent, [...(m.get(p.agent) || []), p]), new Map());
+    $('#agents').innerHTML = [...par].map(([nom, ps]) => ({ nom, ps, ok: ps.filter(p => p.controle === 'OK').length }))
+      .sort((a, b) => a.ok / a.ps.length - b.ok / b.ps.length).map(({ nom, ps, ok }) => {
+        const ha = ps.reduce((s, p) => s + Number(p.superficie_ha || 0), 0);
+        return `<li><div class="ligne1"><span class="num">${esc(nom)}</span><span class="doux">${pluriel(ps.length, 'parcelle')}, ${nb(ha, 1)} ha</span></div>
+          <div class="barre" aria-hidden="true">${['OK', 'A_VERIFIER', 'A_CORRIGER'].map(k => `<span class="b-${k}" style="width:${100 * ps.filter(p => p.controle === k).length / ps.length}%"></span>`).join('')}</div>
+          <p class="doux">${ok} sans erreur sur ${ps.length}. Dernier levé : ${jour(ps.map(p => p.leve_le).filter(Boolean).sort().at(-1))}</p></li>`;
+      }).join('') || '<li class="vide">Aucun agent.</li>';
+  }
+
+  // ------------------------------------------------------------ onglets et carte
+  document.querySelectorAll('[role=tab]').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('[role=tab]').forEach(x => x.setAttribute('aria-selected', x === b));
+    for (const v of ['liste', 'carte', 'agents', 'reglages']) $('#v-' + v).hidden = v !== b.dataset.vue;
+    if (b.dataset.vue === 'carte') { if (!e.carte) creerCarte(); e.carte.invalidateSize(); rendreCarte(); }
+    if (b.dataset.vue === 'reglages') rendreReglages();
+  }));
+  // Pas de fond de carte en démo : le village est inventé
+  const fond = c => { if (!source.demo) L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(c); };
+  function creerCarte() {
+    e.carte = L.map('carte', { attributionControl: !source.demo, zoomSnap: .25 });
+    fond(e.carte); L.control.scale({ imperial: false }).addTo(e.carte);
+    e.couche = L.layerGroup().addTo(e.carte);
+  }
+  function rendreCarte() {
+    e.couche.clearLayers();
+    const bornes = L.latLngBounds([]);
+    for (const v of e.villages) if (v.geojson) bornes.extend(L.geoJSON(v.geojson, { interactive: false, style: { color: getComputedStyle(document.body).color, weight: 3, dashArray: '10 7', fill: false } }).addTo(e.couche).getBounds());
+    for (const p of e.parcelles) {
+      if (!p.geojson) continue;
+      const g = L.geoJSON(p.geojson, { style: { color: '#000', weight: 1.5, fillColor: REMPLI[p.controle], fillOpacity: .72 } }).addTo(e.couche);
+      g.bindTooltip(esc(p.num_demande.replace(/^.*-/, '')), { permanent: true, direction: 'center', className: 'etiq' }).on('click', () => ouvrir(p.uid));
+      bornes.extend(g.getBounds());
+    }
+    if (e.cadree) return;
+    if (bornes.isValid()) { e.carte.fitBounds(bornes, { padding: [14, 14] }); e.cadree = true; } else e.carte.setView([7.54, -5.55], 6);
+  }
+
+  // ------------------------------------------------------------ fiche
+  const fiche = $('#fiche');
+  $('#fermer').addEventListener('click', () => fiche.close());
+  fiche.addEventListener('close', () => { e.plan?.remove(); e.plan = null; e.ouverte = null; });
+
+  async function ouvrir(uid) {
+    const p = e.parcelles.find(x => x.uid === uid); if (!p) return;
+    e.ouverte = uid;
+    $('#fiche-titre').textContent = p.num_demande;
+    $('#fiche-corps').innerHTML = '<p>Chargement…</p>';
+    if (!fiche.open) fiche.showModal();
+    let d;
+    try { d = await source.detail(uid); } catch { $('#fiche-corps').innerHTML = '<p>Impossible de charger la fiche. Vérifie ta connexion.</p>'; return; }
+    if (e.ouverte !== uid) return;   // une autre fiche a été ouverte entre-temps
+    const infos = [['Demandeur', p.demandeur], ["Pièce d'identité", p.num_piece || 'manquante'], ['Superficie mesurée', nb(p.superficie_ha, 4) + ' ha'],
+      ['Superficie déclarée', p.superficie_declaree_ha == null ? 'non renseignée' : nb(p.superficie_declaree_ha, 1) + ' ha'], ['Périmètre', nb(p.perimetre_m, 0) + ' m'],
+      ['Type de certificat', p.type_cf === 'COLLECTIF' ? 'Collectif' : 'Individuel'],
+      ["Mode d'accès", { HERITAGE: 'Héritage', ACHAT: 'Achat', DON: 'Don', AUTRE: 'Autre' }[p.mode_acces] + (p.date_cession ? ', le ' + jour(p.date_cession) : '')],
+      ['PV des limites', jour(p.date_constat)], ['Levée par', p.agent], ['Village', p.village]];
+    $('#fiche-corps').innerHTML = `
+      <div class="ligne1"><span class="doux">${esc(p.demandeur)}, ${nb(p.superficie_ha)} ha</span>${badge(p)}</div>
+      ${p.geojson ? '<div id="plan" role="img" aria-label="Plan de la parcelle avec ses sommets et ses voisins"></div><p class="doux">Rond : borne. Petit point : sommet sans borne. Croix rouge : agent à plus de 20 m du sommet.</p>' : ''}
+      <h3>Contrôles</h3>
+      ${Object.entries(FAMILLES).map(([f, bien]) => {
+        const ms = p.motifs.filter(m => m.famille === f);
+        const cl = !ms.length ? 'bon' : ms.some(m => m.bloquant) ? 'rouge' : 'orange';
+        return `<div class="famille"><b class="${cl}" aria-hidden="true">${{ bon: '✓', rouge: '✕', orange: '!' }[cl]}</b><div><b>${f}</b>${
+          ms.map(m => `<p class="${m.bloquant ? 'rouge' : 'orange'}">${esc(m.texte)}<br><small>${esc(m.source)}</small></p>`).join('') || `<p class="doux">${bien}</p>`}</div></div>`;
+      }).join('')}
+      ${p.motifs.length ? '<button id="copier" class="btn">Copier le message pour l\'agent</button>' : ''}
+      ${e.moi.role === 'chef' ? `<div class="bloc"><h3>Ta décision</h3>
+        <p>${DECISION[p.validation]}${p.valide_le ? `, le ${heure(p.valide_le)} par ${esc(p.valide_par)}` : ''}</p>
+        <label for="commentaire">Commentaire</label><textarea id="commentaire" rows="2">${esc(p.commentaire_chef)}</textarea>
+        <div class="boutons"><button class="btn rejeter" data-d="REJETEE">Rejeter</button><button class="btn valider" data-d="VALIDEE">Valider</button></div>
+        <p id="erreur-decision" class="erreur" role="alert"></p></div>`
+      : `<div class="bloc"><h3>Décision du chef</h3><p>${DECISION[p.validation]}</p>${p.commentaire_chef ? `<p>${esc(p.commentaire_chef)}</p>` : ''}</div>`}
+      <h3>Voisins</h3>
+      <table><thead><tr><th>Limite</th><th>Voisin</th><th>Signature</th></tr></thead><tbody>${d.voisins.map(v => `<tr><td>S${v.sommet_debut} à S${v.sommet_fin}</td>
+        <td>${esc(v.nom || 'sans nom')}<br><span class="doux">${esc(v.libelle)}</span></td>
+        <td>${!v.signature_requise ? 'Pas demandée' : { SIGNEE: 'Signé', CARENCE: 'Carence', ABSENTE: '<b class="rouge">Absente</b>' }[v.signature]}</td></tr>`).join('')}</tbody></table>
+      <h3>Sommets</h3>
+      <table><thead><tr><th>N°</th><th>Type</th><th>Précision</th><th>Photo</th></tr></thead><tbody>${d.sommets.map(s => `<tr><td>S${s.num}</td>
+        <td>${s.type_sommet === 'BL' ? 'Borne' : 'Sans borne'}</td><td>${s.precision_cm == null ? '–' : nb(s.precision_cm, 0) + ' cm'}</td><td>${s.photo_presente ? 'Oui' : 'Non'}</td></tr>`).join('')}</tbody></table>
+      <h3>Dossier</h3><dl class="infos">${infos.map(([t, x]) => `<div><dt>${t}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>`;
+    fiche.scrollTop = 0;
+    if (p.geojson) dessinerPlan(p, d);
+    $('#copier')?.addEventListener('click', () => copier(p));
+    fiche.querySelectorAll('[data-d]').forEach(b => b.addEventListener('click', () => decider(p, b.dataset.d)));
+  }
+
+  // Plan façon AFOR : parcelle grise, trait noir, sommets blancs numérotés, voisins en italique
+  function dessinerPlan(p, d) {
+    e.plan?.remove();
+    const c = e.plan = L.map('plan', { zoomControl: false, attributionControl: false, scrollWheelZoom: false, zoomSnap: .25 });
+    fond(c);
+    for (const a of e.parcelles) if (a.uid !== p.uid && a.geojson) L.geoJSON(a.geojson, { interactive: false, style: { color: '#777', weight: 1, fill: false } }).addTo(c);
+    for (const v of e.villages) if (v.geojson) L.geoJSON(v.geojson, { interactive: false, style: { color: '#000', weight: 2, dashArray: '8 6', fill: false } }).addTo(c);
+    const g = L.geoJSON(p.geojson, { interactive: false, style: { color: '#000', weight: 2, fillColor: '#262626', fillOpacity: .15 } }).addTo(c);
+    c.fitBounds(g.getBounds(), { padding: [108, 44] });
+    for (const a of e.parcelles) if (a.uid !== p.uid && a.geojson && p.geojson) {   // zones de chevauchement signalées
+      if (p.motifs.some(m => m.texte.startsWith(`Chevauche la parcelle ${a.num_demande} `))) L.geoJSON(a.geojson, { interactive: false, style: { color: '#b2182b', weight: 2, fillColor: '#b2182b', fillOpacity: .25 } }).addTo(c);
+    }
+    const centre = g.getBounds().getCenter(), par = Object.fromEntries(d.sommets.map(s => [s.num, s]));
+    const pousse = (lat, lon, m) => { const a = c.latLngToContainerPoint([lat, lon]), b = c.latLngToContainerPoint(centre), v = a.subtract(b), l = Math.hypot(v.x, v.y) || 1; return c.containerPointToLatLng(a.add(v.multiplyBy(m / l))); };
+    const texte = (ll, t, cl, dir = 'center') => L.tooltip({ permanent: true, direction: dir, offset: [0, 0], className: 'etiq ' + cl, interactive: false }).setLatLng(ll).setContent(esc(t)).addTo(c);
+    for (const s of d.sommets) {
+      if (s.gps_lat != null && c.distance([s.lat, s.lon], [s.gps_lat, s.gps_lon]) > 20) L.marker([s.gps_lat, s.gps_lon], { interactive: false, icon: L.divIcon({ className: '', html: '<svg width="10" height="10" style="display:block"><path d="M1 1l8 8M9 1l-8 8" stroke="#b2182b" stroke-width="2"/></svg>', iconSize: [10, 10] }) }).addTo(c);
+      L.circleMarker([s.lat, s.lon], { interactive: false, radius: s.type_sommet === 'BL' ? 6 : 2.5, color: '#000', weight: 1.5, fillColor: s.type_sommet === 'BL' ? '#fff' : '#000', fillOpacity: 1 }).addTo(c);
+      if (s.type_sommet === 'BL') texte(pousse(s.lat, s.lon, 15), 'S' + s.num, '');
+    }
+    const n = d.sommets.length;
+    for (const v of d.voisins) {   // nom au milieu du tronçon
+      const nbre = ((v.sommet_fin - v.sommet_debut + n) % n) || n, m = v.sommet_debut + nbre / 2;
+      const a = par[(Math.floor(m) - 1) % n + 1], b = par[(Math.ceil(m) - 1) % n + 1];
+      if (!a || !b) continue;
+      const lat = (a.lat + b.lat) / 2, lon = (a.lon + b.lon) / 2;
+      const q = c.latLngToContainerPoint([lat, lon]).subtract(c.latLngToContainerPoint(centre));
+      const cote = Math.abs(q.x) > Math.abs(q.y);   // à gauche ou à droite : le nom part vers l'extérieur
+      texte(pousse(lat, lon, cote ? 6 : 24), v.nom || 'sans nom', 'voisin', cote ? (q.x < 0 ? 'left' : 'right') : 'center');
+    }
+  }
+
+  async function copier(p) {
+    const t = `Parcelle ${p.num_demande} (${p.demandeur})\nÀ revoir :\n` + p.motifs.map(m => '- ' + m.texte).join('\n');
+    try { await navigator.clipboard.writeText(t); $('#copier').textContent = 'Message copié, colle-le dans WhatsApp'; }
+    catch { $('#copier').textContent = 'Copie impossible sur ce téléphone'; }
+  }
+
+  async function decider(p, validation) {
+    const com = $('#commentaire').value.trim(), err = $('#erreur-decision');
+    if (!com && validation === 'REJETEE') { err.textContent = "Écris un commentaire : l'agent doit savoir quoi corriger."; $('#commentaire').focus(); return; }
+    if (!com && p.controle === 'A_CORRIGER') { err.textContent = 'Il reste des erreurs. Écris pourquoi tu valides quand même.'; $('#commentaire').focus(); return; }
+    fiche.querySelectorAll('[data-d]').forEach(b => { b.disabled = true; });
+    try { await source.decider(p.uid, validation, com); fiche.close(); await charger(); dire(`${p.num_demande} : ${DECISION[validation].toLowerCase()}.`); }
+    catch (x) { err.textContent = 'Enregistrement impossible : ' + x.message; fiche.querySelectorAll('[data-d]').forEach(b => { b.disabled = false; }); }
+  }
+
+  // ------------------------------------------------------------ réglages (chef)
+  async function rendreReglages() {
+    $('#villages').innerHTML = e.villages.map(v => `<li class="carte-reglage"><span><b>${esc(v.nom)}</b>, ${esc(v.sous_prefecture)}<br>
+      <span class="doux">${v.geojson ? 'Limite chargée' : 'Limite manquante : le contrôle « dans le village » ne marche pas encore'}</span></span></li>`).join('') || '<li class="vide">Aucun village. Ajoute le premier ci-dessous.</li>';
+    let eq;
+    try { eq = await source.equipe(); } catch { $('#equipe').innerHTML = '<p class="erreur">Impossible de charger l\'équipe.</p>'; return; }
+    $('#equipe').innerHTML = eq.map((m, i) => `<form class="carte-reglage" data-id="${esc(m.user_id)}"><b>${esc(m.email)}</b><div class="grille">
+      <div><label for="n${i}">Nom</label><input id="n${i}" name="nom" value="${esc(m.nom)}"></div>
+      <div><label for="a${i}">Nom d'agent</label><input id="a${i}" name="agent" value="${esc(m.agent)}"></div>
+      <div><label for="r${i}">Rôle</label><select id="r${i}" name="role"><option value="agent">Agent</option><option value="chef"${m.role === 'chef' ? ' selected' : ''}>Chef d'équipe</option></select></div>
+      <label class="case"><input type="checkbox" name="actif"${m.actif ? ' checked' : ''}>Accès ouvert</label></div>
+      <button class="btn">Enregistrer</button><p class="erreur" role="alert"></p></form>`).join('');
+  }
+  $('#equipe').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = ev.target, p = f.querySelector('.erreur'), v = n => f.elements[n].value.trim() || null;
+    try { await source.majMembre(f.dataset.id, { nom: v('nom'), agent: v('agent'), role: v('role'), actif: f.elements.actif.checked }); p.textContent = ''; f.querySelector('.btn').textContent = 'Enregistré'; }
+    catch (x) { p.textContent = x.message; }
+  });
+  $('#form-village').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const err = $('#erreur-village'), fichier = $('#v-fichier').files[0]; err.textContent = '';
+    let geo = null;
+    if (fichier) {
+      if (fichier.size > 5e6) { err.textContent = 'Fichier trop lourd (5 Mo au plus).'; return; }
+      try { geo = JSON.parse(await fichier.text()); } catch { err.textContent = "Ce fichier n'est pas un GeoJSON."; return; }
+    }
+    try {
+      await source.village({ p_region: $('#v-region').value, p_departement: $('#v-dep').value, p_sous_prefecture: $('#v-sp').value, p_nom: $('#v-nom').value, p_geojson: geo });
+      ev.target.reset(); e.cadree = false; await charger(); rendreReglages();
+    } catch (x) { err.textContent = x.message; }
+  });
+
+  // ------------------------------------------------------------ export (hors démo)
+  $('#export').addEventListener('click', () => {
+    const cols = ['num_demande', 'demandeur', 'village', 'agent', 'superficie_ha', 'perimetre_m', 'controle', 'validation', 'commentaire_chef', 'valide_par', 'valide_le'];
+    const cel = x => { let t = String(x ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };   // jamais lu comme une formule
+    const lignes = [[...cols, 'motifs'], ...e.parcelles.map(p => [...cols.map(c => p[c]), p.motifs.map(m => m.texte).join(' | ')])];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + lignes.map(l => l.map(cel).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'parcelles.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  if (!source.demo) setInterval(() => { if (!document.hidden && e.moi && !fiche.open) charger(); }, 120000);
+  if (!source.demo && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  demarrer().catch(() => { $('#appli').hidden = false; dire('Impossible de démarrer. Vérifie ta connexion.'); });
+})();

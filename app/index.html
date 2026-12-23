@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrôle foncier rural</title>
+<meta name="claude:search" content="Appli de contrôle des levés de parcelles rurales, avec des données fictives. Le chef d'équipe voit les parcelles sur une liste et une carte, lit les erreurs trouvées (chevauchement, bornes, voisins, dossier), puis valide ou rejette. Style plan cadastral, pensé pour téléphone.">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<section id="connexion" hidden>
+  <form id="form-connexion">
+    <h1>Contrôle foncier rural</h1>
+    <label for="email">E-mail</label><input id="email" type="email" autocomplete="username" required>
+    <label for="mdp">Mot de passe</label><input id="mdp" type="password" autocomplete="current-password" required>
+    <button class="btn plein">Se connecter</button>
+    <p id="erreur-connexion" class="erreur" role="alert"></p>
+  </form>
+</section>
+
+<section id="appli" hidden>
+  <header>
+    <div class="cadre">
+      <div class="titre"><h1>Contrôle foncier rural</h1><button id="quitter" class="lien" hidden>Quitter</button></div>
+      <p id="qui"></p>
+    </div>
+    <div id="bandeau"><dl id="chiffres" class="cadre"></dl></div>
+  </header>
+  <nav aria-label="Vues"><div class="cadre" role="tablist">
+    <button role="tab" id="t-liste" data-vue="liste" aria-controls="v-liste" aria-selected="true">Parcelles</button>
+    <button role="tab" id="t-carte" data-vue="carte" aria-controls="v-carte" aria-selected="false">Carte</button>
+    <button role="tab" id="t-agents" data-vue="agents" aria-controls="v-agents" aria-selected="false">Agents</button>
+    <button role="tab" id="t-reglages" data-vue="reglages" aria-controls="v-reglages" aria-selected="false" hidden>Réglages</button>
+  </div></nav>
+  <main class="cadre">
+    <p id="message" class="message" role="status" hidden></p>
+    <div id="v-liste" role="tabpanel" aria-labelledby="t-liste">
+      <div class="outils">
+        <input id="recherche" type="search" placeholder="Numéro, nom ou agent" aria-label="Chercher une parcelle">
+        <select id="filtre" aria-label="Filtrer">
+          <option value="tout">Toutes</option>
+          <option value="A_CORRIGER">À corriger</option>
+          <option value="A_VERIFIER">À vérifier</option>
+          <option value="OK">Sans erreur</option>
+          <option value="attente">Sans décision</option>
+          <option value="REJETEE">Rejetées</option>
+        </select>
+        <button id="export" class="btn" hidden>Excel</button>
+      </div>
+      <ul id="liste"></ul>
+    </div>
+    <div id="v-carte" role="tabpanel" aria-labelledby="t-carte" hidden>
+      <div id="carte"></div>
+      <ul class="legende">
+        <li><i class="OK"></i>Sans erreur</li><li><i class="A_VERIFIER"></i>À vérifier</li>
+        <li><i class="A_CORRIGER"></i>À corriger</li><li><i class="limite"></i>Limite du village</li>
+      </ul>
+    </div>
+    <div id="v-agents" role="tabpanel" aria-labelledby="t-agents" hidden><ul id="agents"></ul></div>
+    <div id="v-reglages" role="tabpanel" aria-labelledby="t-reglages" hidden>
+      <h3>Équipe</h3>
+      <p class="doux">Le nom d'agent doit être exactement le nom de son compte QFieldCloud.</p>
+      <div id="equipe"></div>
+      <h3>Villages</h3>
+      <ul id="villages"></ul>
+      <form id="form-village" class="bloc">
+        <h3>Ajouter ou compléter un village</h3>
+        <div class="grille">
+          <div><label for="v-region">Région</label><input id="v-region" required></div>
+          <div><label for="v-dep">Département</label><input id="v-dep" required></div>
+          <div><label for="v-sp">Sous-préfecture</label><input id="v-sp" required></div>
+          <div><label for="v-nom">Village</label><input id="v-nom" required></div>
+        </div>
+        <label for="v-fichier">Limite du village, en GeoJSON WGS 84 (tu peux l'ajouter plus tard)</label>
+        <input id="v-fichier" type="file" accept=".geojson,.json,application/geo+json,application/json">
+        <button class="btn plein">Enregistrer</button>
+        <p id="erreur-village" class="erreur" role="alert"></p>
+      </form>
+    </div>
+  </main>
+  <footer class="cadre"><p id="pied"></p></footer>
+</section>
+
+<dialog id="fiche" aria-labelledby="fiche-titre">
+  <div class="fiche-tete"><h2 id="fiche-titre"></h2><button id="fermer" aria-label="Fermer">✕</button></div>
+  <div id="fiche-corps"></div>
+</dialog>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/supabase/supabase.js"></script>
+<script src="js/config.js"></script>
+<script src="data/demo.js"></script>
+<script src="js/donnees.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
