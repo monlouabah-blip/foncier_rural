@@ -36,13 +36,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       QFIELD_DB_PASSWORD: ${{ secrets.QFIELD_DB_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - name: Vérifier les secrets
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
           test -n "$SUPABASE_DB_URL" || { echo "::error::Secret SUPABASE_DB_URL manquant"; exit 1; }
+          # Une adresse copiée depuis un téléphone peut contenir des retours à la ligne
+          SUPABASE_DB_URL=$(printf %s "$SUPABASE_DB_URL" | tr -d '[:space:]')
+          echo "::add-mask::$SUPABASE_DB_URL"
+          echo "SUPABASE_DB_URL=$SUPABASE_DB_URL" >> "$GITHUB_ENV"
           psql "$SUPABASE_DB_URL" -qAt -c "select 'Connexion à la base : ok'"
       - name: Tables, contrôles et droits
         run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 --single-transaction -f db/schema.sql
