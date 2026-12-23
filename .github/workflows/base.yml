@@ -43,11 +43,12 @@ jobs:
       - name: Vérifier les secrets
         run: |
           test -n "$SUPABASE_DB_URL" || { echo "::error::Secret SUPABASE_DB_URL manquant"; exit 1; }
-          test ${#QFIELD_DB_PASSWORD} -ge 16 || { echo "::error::Secret QFIELD_DB_PASSWORD manquant ou trop court (16 caractères au moins)"; exit 1; }
+          psql "$SUPABASE_DB_URL" -qAt -c "select 'Connexion à la base : ok'"
       - name: Tables, contrôles et droits
         run: psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 --single-transaction -f db/schema.sql
       - name: Mot de passe du compte QField
         run: |
+          test ${#QFIELD_DB_PASSWORD} -ge 16 || { echo "::error::Secret QFIELD_DB_PASSWORD manquant ou trop court (16 caractères au moins)"; exit 1; }
           psql "$SUPABASE_DB_URL" -q -v ON_ERROR_STOP=1 <<'SQL'
           \getenv mdp QFIELD_DB_PASSWORD
           alter role qfield_cadastre login password :'mdp';
